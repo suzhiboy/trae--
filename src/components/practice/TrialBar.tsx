@@ -50,7 +50,7 @@ export default function TrialBar({
           <select
             value={studentId}
             onChange={(event) => onStudentChange(event.target.value as TrialStudentId | '')}
-            disabled={sessionActive}
+            disabled={sessionActive && Boolean(studentId)}
             data-testid="trial-student"
           >
             <option value="">请选择</option>
@@ -103,7 +103,7 @@ export default function TrialBar({
           <span key={id}>{id}：{summary.byStudent[id]}</span>
         ))}
       </p>
-      {sessionActive && <p className="practice-trial__note">试用进行中，学生编号已锁定；完成或结束后再切换学生。</p>}
+      {sessionActive && studentId && <p className="practice-trial__note">试用进行中，学生编号已锁定；完成或结束后再切换学生。</p>}
       {foreignSession && (
         <p className="practice-trial__warning">
           当前有普通练习会话未完成。开始试用会替换当前会话；如需保留，请先复制报告或导出。

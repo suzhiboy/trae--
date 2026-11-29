@@ -1,0 +1,79 @@
+import { questions } from '../data/knowledge';
+import { trialGroup, type TrialStudentId } from '../data/trial';
+import type { AttemptDiagnosis, Question } from '../types';
+
+/**
+ * 试用会话的唯一模式判断：
+ * URL 的 ?trial=1 决定是否在试用入口，会话所属题组决定题目是否属于试用。
+ * 恢复会话、渲染题目、记录写入和 AI 兜底都从这里取值，避免普通首页恢复出
+ * 一套“能答题但不记账”的试用会话。
+ */
+
+export interface TrialSessionDraftLike {
+  questionId: string;
+  finalAnswer: string;
+  steps: string[];
+  diagnosis: AttemptDiagnosis | null;
+}
+
+export interface TrialSessionLike {
+  groupId: string | null;
+  phase: string;
+  sessionId: string | null;
+  currentIndex: number;
+  drafts: TrialSessionDraftLike[];
+}
+
+export type TrialRenderMode = 'normal' | 'trial' | 'handoff';
+
+export function isTrialSession(state: Pick<TrialSessionLike, 'groupId' | 'phase'>): boolean {
+  return state.groupId === trialGroup.id && state.phase !== 'idle';
+}
+
+/** handoff 表示普通首页检测到试用会话：只提示回到试用入口，不渲染答题区。 */
+export function trialRenderMode(
+  trialEntry: boolean,
+  state: Pick<TrialSessionLike, 'groupId' | 'phase'>,
+): TrialRenderMode {
+  if (!isTrialSession(state)) return 'normal';
+  return trialEntry ? 'trial' : 'handoff';
+}
+
+/** 只有已诊断的试用作答才写入记录；保留学生输入的原始行序（含空行）。 */
+export function trialSubmissionCandidate(
+  state: TrialSessionLike,
+  studentId: TrialStudentId | '',
+): {
+  studentId: TrialStudentId;
+  sessionId: string;
+  questionId: string;
+  finalAnswer: string;
+  steps: string[];
+  diagnosis: AttemptDiagnosis;
+} | null {
+  if (!studentId || !isTrialSession(state) || !state.sessionId) return null;
+  if (state.phase !== 'diagnosed' && state.phase !== 'verifying') return null;
+  const draft = state.drafts[state.currentIndex];
+  if (!draft?.diagnosis) return null;
+  return {
+    studentId,
+    sessionId: state.sessionId,
+    questionId: draft.questionId,
+    finalAnswer: draft.finalAnswer,
+    steps: [...draft.steps],
+    diagnosis: draft.diagnosis,
+  };
+}
+
+/**
+ * 规则诊断为 unknown 时是否需要 AI 兜底。
+ * 试用组四题全部本地完成，包括复用了普通题库 ID 的 F1、S1；
+ * 普通练习仍返回原题，保留既有 AI 补充能力。
+ */
+export function aiFallbackQuestion(state: TrialSessionLike): Question | null {
+  if (isTrialSession(state) || state.phase !== 'diagnosed') return null;
+  const draft = state.drafts[state.currentIndex];
+  if (!draft?.diagnosis) return null;
+  if (draft.diagnosis.status !== 'unknown' || draft.diagnosis.source !== 'rules') return null;
+  return questions.find((question) => question.id === draft.questionId) ?? null;
+}

@@ -369,7 +369,7 @@ export function diagnoseAttempt({
     matchedPatternId: null,
     correctedStep: null,
     alternativePatternIds: [],
-    probe: null,
+    probe: '你能补写一行“左边=右边”的计算等式吗？如果写不出，请说明这一步用了什么运算。',
     processNote: null,
   };
 }

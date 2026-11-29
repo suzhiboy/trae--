@@ -4,6 +4,7 @@ import { initPractice, type PracticeAnimationController } from '../../animations
 import { getPracticeGroup, type PracticeGroup } from '../../data/practiceGroups';
 import { getQuestionRule, questionRules } from '../../data/practiceRules';
 import { findAnyQuestion, trialGroup, type TrialStudentId } from '../../data/trial';
+import { isTrialSession, trialRenderMode, trialSubmissionCandidate } from '../../hooks/trialSession';
 import { usePracticeSession } from '../../hooks/usePracticeSession';
 import { useReducedMotion } from '../../hooks/useReducedMotion';
 import { downloadCsvFile } from '../../services/downloadCsv';
@@ -50,49 +51,38 @@ export default function PracticeSection() {
     : null;
   const groupTitle = getPracticeGroup(state.groupId)?.title ?? '错题重练';
   const patternCount = Object.values(questionRules).reduce((total, rule) => total + rule.errorPatterns.length, 0);
-  const trialSessionActive = trialMode
-    && state.groupId === trialGroup.id
-    && state.phase !== 'idle'
-    && state.phase !== 'summary';
+  const renderMode = trialRenderMode(trialMode, state);
+  const trialSessionActive = renderMode === 'trial' && state.phase !== 'summary';
+  const trialHandoff = renderMode === 'handoff';
   const foreignSession = trialMode
     && state.phase !== 'idle'
     && state.phase !== 'summary'
-    && state.groupId !== trialGroup.id;
+    && !isTrialSession(state);
 
   useEffect(() => { saveTrialStudent(trialStudent); }, [trialStudent]);
   useEffect(() => { saveTrialRecords(trialRecords); }, [trialRecords]);
 
-  // 首次提交分配 A01；同一题改完再提交追加为修改轮次。只记录试用题组。
+  // 首次提交分配 A01；同一题改完再提交追加为修改轮次。
+  // 是否试用由会话所属题组决定，与当前 URL 是否带 ?trial=1 无关。
   useEffect(() => {
-    if (!trialMode || !trialStudent || state.groupId !== trialGroup.id || !state.sessionId) return;
-    if (state.phase !== 'diagnosed' && state.phase !== 'verifying') return;
-    const draft = currentDraft;
-    if (!draft) return;
-    const diagnosis = draft.diagnosis;
-    if (!diagnosis) return;
-    setTrialRecords((current) => recordTrialSubmission(current, {
-      studentId: trialStudent,
-      sessionId: state.sessionId!,
-      questionId: draft.questionId,
-      finalAnswer: draft.finalAnswer,
-      steps: draft.steps,
-      diagnosis,
-    }).records);
+    const candidate = trialSubmissionCandidate(state, trialStudent);
+    if (!candidate) return;
+    setTrialRecords((current) => recordTrialSubmission(current, candidate).records);
   }, [
     currentDiagnosis,
     currentDraft?.finalAnswer,
     currentDraft?.questionId,
     currentDraft?.steps,
+    state.currentIndex,
     state.groupId,
     state.phase,
     state.sessionId,
-    trialMode,
     trialStudent,
   ]);
 
   // 只记录变式第一次选择；重试选择不覆盖首次记录。
   useEffect(() => {
-    if (!trialMode || !trialStudent || state.groupId !== trialGroup.id || !state.sessionId) return;
+    if (!trialStudent || !isTrialSession(state) || !state.sessionId) return;
     if (!currentDraft?.diagnosis || !currentDraft.selectedVariantOptionId || currentDraft.variantAttempts < 1) return;
     const pattern = getQuestionRule(currentDraft.questionId)?.errorPatterns.find(
       (item) => item.id === currentDraft.diagnosis?.matchedPatternId,
@@ -114,8 +104,8 @@ export default function PracticeSection() {
     currentDraft?.selectedVariantOptionId,
     currentDraft?.variantAttempts,
     state.groupId,
+    state.phase,
     state.sessionId,
-    trialMode,
     trialStudent,
   ]);
 
@@ -195,7 +185,24 @@ export default function PracticeSection() {
         <span><Braces aria-hidden="true" />{trialMode ? 'ANONYMOUS IDS / NO PERSONAL DATA' : 'LOCAL RULES / NO GUESSWORK'}</span>
       </div>
 
-      {!trialMode && <GroupPicker activeGroupId={state.groupId} onSelect={selectGroup} />}
+      {trialHandoff && (
+        <div className="practice-handoff" data-testid="trial-handoff">
+          <span>TRIAL SESSION / RETURN TO ENTRY</span>
+          <div>
+            <h3>{state.phase === 'summary' ? '上一次试用已经完成。' : '这次练习属于试用模式。'}</h3>
+            <p>
+              当前是普通首页，不会继续写入试用记录。已记录 {trialSummary.answers} 份作答，仍保存在本机
+              {trialStudent ? `；学生编号 ${trialStudent}` : ''}。
+              {state.phase === 'summary'
+                ? '回到试用入口可以查看报告并导出 CSV。'
+                : `回到试用入口后可从第 ${state.currentIndex + 1} / ${state.questionIds.length} 题继续。`}
+            </p>
+          </div>
+          <a className="solid-button" href="?trial=1" data-testid="trial-handoff-link">回到试用入口</a>
+        </div>
+      )}
+
+      {!trialMode && !trialHandoff && <GroupPicker activeGroupId={state.groupId} onSelect={selectGroup} />}
 
       {state.phase === 'idle' && !trialMode && (
         <div className="practice-idle">
@@ -209,7 +216,7 @@ export default function PracticeSection() {
         </div>
       )}
 
-      {state.phase !== 'idle' && state.phase !== 'summary' && currentDraft && currentQuestion && (
+      {state.phase !== 'idle' && state.phase !== 'summary' && !trialHandoff && currentDraft && currentQuestion && (
         <div className="practice-session">
           <div className="practice-progress">
             <div>
@@ -262,7 +269,7 @@ export default function PracticeSection() {
         </div>
       )}
 
-      {state.phase === 'summary' && state.report && (
+      {state.phase === 'summary' && state.report && !trialHandoff && (
         <SessionSummary
           report={state.report}
           groupTitle={groupTitle}

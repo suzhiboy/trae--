@@ -7,6 +7,7 @@ import { diagnoseAttempt } from '../engine/attempt';
 import { summarizeSession } from '../engine/session';
 import { activeAiRequest, useAiSettings } from '../services/aiCredential';
 import { fetchAiDiagnosis } from '../services/aiDiagnosis';
+import { aiFallbackQuestion } from './trialSession';
 import type {
   AttemptDiagnosis,
   PracticeAttempt,
@@ -616,7 +617,10 @@ export function usePracticeSession() {
   const currentDiagnosis = state.drafts[state.currentIndex]?.diagnosis ?? null;
   useEffect(() => {
     if (state.phase !== 'diagnosed' || !currentQuestionId || !currentDiagnosis) return;
-    if (currentDiagnosis.status !== 'unknown' || currentDiagnosis.source !== 'rules') return;
+
+    // 试用组四题只走本地规则；普通练习在规则未命中时保留 AI 兜底。
+    const question = aiFallbackQuestion(state);
+    if (!question) return;
 
     // 自定义模式未启用时宁可不发请求，也不回退到站点账户。
     const credential = activeAiRequest();
@@ -626,9 +630,6 @@ export function usePracticeSession() {
     const key = `${state.sessionId}:${state.currentIndex}:${draft.finalAnswer}`;
     if (aiRequested.current.has(key)) return;
     aiRequested.current.add(key);
-
-    const question = questions.find((item) => item.id === draft.questionId);
-    if (!question) return;
 
     let active = true;
     fetchAiDiagnosis(question, draft.finalAnswer, draft.steps, credential).then((diagnosis) => {
