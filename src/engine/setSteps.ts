@@ -19,20 +19,51 @@ export interface SetStepIssue {
   patternId: string | null;
 }
 
+export interface SetStepCheck {
+  index: number;
+  quote: string;
+  kind: 'complement' | 'partial';
+  /** 已经能复算出的片段；用于如实说明核验到了哪一步。 */
+  verifiedParts: string[];
+}
+
 export interface SetStepsAnalysis {
   issue: SetStepIssue | null;
-  /** 学生已经写了补集，但当前无法解析成可复算的集合等式。 */
-  checkStep: { index: number; quote: string } | null;
+  /** 学生已经写了补集或部分可读等式，但无法完整复算整行。 */
+  checkStep: SetStepCheck | null;
   /** 已经逐行复算为真的等式；通用签名匹配不得把这些行标成首错行。 */
   verifiedIndexes: Set<number>;
 }
 
-type LhsInfo =
-  | { kind: 'union' }
-  | { kind: 'intersection' }
-  | { kind: 'complement-union' }
-  | { kind: 'complement-intersection' }
-  | { kind: 'complement-set'; base: string[] };
+type SetValue = Set<string>;
+
+type SegmentKind =
+  | 'literal'
+  | 'union'
+  | 'intersection'
+  | 'complement-union'
+  | 'complement-intersection'
+  | 'complement-set';
+
+interface SegmentEvaluation {
+  kind: SegmentKind;
+  value: SetValue;
+  base?: SetValue;
+}
+
+interface LhsInfo {
+  kind: SegmentKind;
+  base?: string[];
+}
+
+interface ComputedSets {
+  union: string[];
+  intersection: string[];
+  unionLiteral: string;
+  intersectionLiteral: string;
+  complementUnionLiteral: string;
+  complementOf: (values: string[]) => string[];
+}
 
 function sortElements(values: Iterable<string>): string[] {
   return [...new Set(values)].sort((left, right) => {
@@ -53,6 +84,12 @@ function parseSet(text: string): string[] | null {
   const body = match[1].trim();
   if (!body) return [];
   return sortElements(body.split(',').map((item) => item.trim()).filter(Boolean));
+}
+
+function setEquals(left: SetValue, right: SetValue): boolean {
+  if (left.size !== right.size) return false;
+  for (const value of left) if (!right.has(value)) return false;
+  return true;
 }
 
 function looksLikeComplement(text: string): boolean {
@@ -86,6 +123,43 @@ function parseLhs(lhs: string, model: SetUnionComplementModel): LhsInfo | null {
   return null;
 }
 
+function evaluateSegment(
+  segment: string,
+  model: SetUnionComplementModel,
+  computed: ComputedSets,
+): SegmentEvaluation | null {
+  const literal = parseSet(segment);
+  if (literal) return { kind: 'literal', value: new Set(literal) };
+
+  const info = parseLhs(segment, model);
+  if (!info) return null;
+
+  if (info.kind === 'union') return { kind: 'union', value: new Set(computed.union) };
+  if (info.kind === 'intersection') return { kind: 'intersection', value: new Set(computed.intersection) };
+  if (info.kind === 'complement-union') {
+    return { kind: 'complement-union', value: new Set(computed.complementOf(computed.union)) };
+  }
+  if (info.kind === 'complement-intersection') {
+    return { kind: 'complement-intersection', value: new Set(computed.complementOf(computed.intersection)) };
+  }
+  if (info.kind === 'complement-set' && info.base) {
+    return {
+      kind: 'complement-set',
+      value: new Set(computed.complementOf(info.base)),
+      base: new Set(info.base),
+    };
+  }
+  return null;
+}
+
+function isIntersectionComplement(entry: SegmentEvaluation, computed: ComputedSets): boolean {
+  if (entry.kind === 'complement-intersection') return true;
+  return entry.kind === 'complement-set'
+    && !!entry.base
+    && setEquals(entry.base, new Set(computed.intersection))
+    && computed.intersectionLiteral !== computed.unionLiteral;
+}
+
 export function analyzeSetSteps(
   steps: string[],
   model: SetUnionComplementModel,
@@ -96,14 +170,18 @@ export function analyzeSetSteps(
   const bSet = new Set(b);
   const union = sortElements([...a, ...b]);
   const intersection = sortElements(a.filter((element) => bSet.has(element)));
-  const unionLiteral = setLiteral(union);
-  const intersectionLiteral = setLiteral(intersection);
   const complementOf = (elements: string[]): string[] => {
     const removed = new Set(elements);
     return sortElements(universe.filter((element) => !removed.has(element)));
   };
-  const complementUnion = complementOf(union);
-  const complementUnionLiteral = setLiteral(complementUnion);
+  const computed: ComputedSets = {
+    union,
+    intersection,
+    unionLiteral: setLiteral(union),
+    intersectionLiteral: setLiteral(intersection),
+    complementUnionLiteral: setLiteral(complementOf(union)),
+    complementOf,
+  };
 
   const verifiedIndexes = new Set<number>();
   let checkStep: SetStepsAnalysis['checkStep'] = null;
@@ -135,6 +213,85 @@ export function analyzeSetSteps(
           : null,
   });
 
+  const makeMismatchIssue = (
+    lineIndex: number,
+    quote: string,
+    segments: string[],
+    evaluations: Array<SegmentEvaluation | null>,
+    baselineIndex: number,
+    wrongIndex: number,
+  ): SetStepIssue => {
+    const baseline = evaluations[baselineIndex]!;
+    const wrong = evaluations[wrongIndex]!;
+    const expected = setLiteral(baseline.value);
+    const actual = setLiteral(wrong.value);
+    const segment = segments[wrongIndex];
+    const linePrefix = `第 ${lineIndex + 1} 步第 ${wrongIndex + 1} 段 ${segment}`;
+
+    if (evaluations.some((entry) => entry && isIntersectionComplement(entry, computed))) {
+      return makeIssue(
+        'complement-of-intersection',
+        lineIndex,
+        quote,
+        expected,
+        actual,
+        `${linePrefix} 复算为 ${actual}，与这一行前面的 ${expected} 不相等；这一步算的是交集的补集，而题目要求 U\\(A∪B)=${computed.unionLiteral} 的补集 ${computed.complementUnionLiteral}。`,
+      );
+    }
+
+    if (
+      baseline.kind === 'union'
+      && setEquals(wrong.value, new Set(computed.intersection))
+      && computed.intersectionLiteral !== computed.unionLiteral
+    ) {
+      return makeIssue(
+        'union-as-intersection',
+        lineIndex,
+        quote,
+        computed.unionLiteral,
+        actual,
+        `${linePrefix} 把 A∪B 写成了 ${actual}，这个结果等于 A∩B；A∪B 应为 ${computed.unionLiteral}。`,
+      );
+    }
+
+    if (baseline.kind === 'complement-union' || baseline.kind === 'complement-set') {
+      const actualSet = wrong.value;
+      const expectedSet = baseline.value;
+      const missing = [...expectedSet].filter((element) => !actualSet.has(element));
+      const extra = [...actualSet].filter((element) => !expectedSet.has(element));
+      if (missing.length > 0 && extra.length === 0) {
+        return makeIssue(
+          'complement-mismatch',
+          lineIndex,
+          quote,
+          expected,
+          actual,
+          `${linePrefix} 应为 ${expected}；当前 ${actual} 漏列了元素 ${missing.join('、')}。`,
+          missing,
+        );
+      }
+      return makeIssue(
+        'wrong-value',
+        lineIndex,
+        quote,
+        expected,
+        actual,
+        `${linePrefix} 复算为 ${actual}，与这一行前面的 ${expected} 不相等。`,
+        missing,
+        extra,
+      );
+    }
+
+    return makeIssue(
+      'wrong-value',
+      lineIndex,
+      quote,
+      expected,
+      actual,
+      `${linePrefix} 复算为 ${actual}，与这一行前面的 ${expected} 不相等。`,
+    );
+  };
+
   for (let index = 0; index < steps.length; index += 1) {
     const quote = steps[index] ?? '';
     const normalized = normalizeAnswer(quote);
@@ -142,147 +299,63 @@ export function analyzeSetSteps(
 
     const equalsAt = normalized.indexOf('=');
     if (equalsAt < 0) {
-      if (looksLikeComplement(normalized)) checkStep ??= { index, quote };
-      continue;
-    }
-
-    const lhs = normalized.slice(0, equalsAt);
-    const rhsText = normalized.slice(equalsAt + 1);
-    const lhsInfo = parseLhs(lhs, model);
-    if (!lhsInfo) {
-      if (looksLikeComplement(normalized)) checkStep ??= { index, quote };
-      continue;
-    }
-
-    const actualElements = parseSet(rhsText);
-    if (!actualElements) {
-      if (lhsInfo.kind.startsWith('complement')) checkStep ??= { index, quote };
-      continue;
-    }
-    const actualLiteral = setLiteral(actualElements);
-
-    if (lhsInfo.kind === 'union') {
-      if (actualLiteral === unionLiteral) {
-        verifiedIndexes.add(index);
-        continue;
+      if (looksLikeComplement(normalized)) {
+        checkStep ??= { index, quote, kind: 'complement', verifiedParts: [] };
       }
-      if (actualLiteral === intersectionLiteral && intersectionLiteral !== unionLiteral) {
+      continue;
+    }
+
+    const segments = normalized.split('=');
+    if (segments.some((segment) => !segment)) {
+      checkStep ??= { index, quote, kind: 'partial', verifiedParts: [] };
+      continue;
+    }
+
+    const evaluations = segments.map((segment) => evaluateSegment(segment, model, computed));
+    const parsed = evaluations
+      .map((evaluation, segmentIndex) => evaluation ? { evaluation, segmentIndex } : null)
+      .filter((entry): entry is { evaluation: SegmentEvaluation; segmentIndex: number } => !!entry);
+
+    if (parsed.length >= 2) {
+      const [baseline, ...rest] = parsed;
+      const mismatch = rest.find((entry) => !setEquals(entry.evaluation.value, baseline.evaluation.value));
+      if (mismatch) {
         return {
-          issue: makeIssue(
-            'union-as-intersection',
+          issue: makeMismatchIssue(
             index,
             quote,
-            unionLiteral,
-            actualLiteral,
-            `第 ${index + 1} 步把 A∪B 写成了 ${actualLiteral}，这个结果等于 A∩B；A∪B 应为 ${unionLiteral}。`,
+            segments,
+            evaluations,
+            baseline.segmentIndex,
+            mismatch.segmentIndex,
           ),
           checkStep,
           verifiedIndexes,
         };
       }
-      return {
-        issue: makeIssue(
-          'wrong-value',
-          index,
-          quote,
-          unionLiteral,
-          actualLiteral,
-          `按已知集合，第 ${index + 1} 步的并集应为 ${unionLiteral}，当前写的是 ${actualLiteral}。`,
-        ),
-        checkStep,
-        verifiedIndexes,
-      };
     }
 
-    if (lhsInfo.kind === 'intersection') {
-      if (actualLiteral === intersectionLiteral) {
-        verifiedIndexes.add(index);
-        continue;
-      }
-      return {
-        issue: makeIssue(
-          'wrong-value',
-          index,
-          quote,
-          intersectionLiteral,
-          actualLiteral,
-          `按已知集合，第 ${index + 1} 步的交集应为 ${intersectionLiteral}，当前写的是 ${actualLiteral}。`,
-        ),
-        checkStep,
-        verifiedIndexes,
+    if (evaluations.some((evaluation) => !evaluation)) {
+      const verifiedParts = [...new Set(parsed.map((entry) => setLiteral(entry.evaluation.value)))];
+      checkStep ??= {
+        index,
+        quote,
+        kind: looksLikeComplement(normalized) ? 'complement' : 'partial',
+        verifiedParts,
       };
+      continue;
     }
 
-    if (lhsInfo.kind === 'complement-intersection') {
-      return {
-        issue: makeIssue(
-          'complement-of-intersection',
-          index,
-          quote,
-          unionLiteral,
-          actualLiteral,
-          `第 ${index + 1} 步算的是 U\\(A∩B)，但题目要求 U\\(A∪B)；应先求 A∪B=${unionLiteral} 再取补集。`,
-        ),
-        checkStep,
-        verifiedIndexes,
-      };
-    }
-
-    if (lhsInfo.kind === 'complement-set' && setLiteral(lhsInfo.base) === intersectionLiteral) {
-      return {
-        issue: makeIssue(
-          'complement-of-intersection',
-          index,
-          quote,
-          unionLiteral,
-          actualLiteral,
-          `第 ${index + 1} 步排除了 ${intersectionLiteral}，这是交集的补集；题目要求先求 A∪B=${unionLiteral}，再取补集。`,
-        ),
-        checkStep,
-        verifiedIndexes,
-      };
-    }
-
-    const expectedElements = lhsInfo.kind === 'complement-union'
-      ? complementUnion
-      : complementOf(lhsInfo.base);
-    const expectedLiteral = setLiteral(expectedElements);
-    if (actualLiteral === expectedLiteral) {
+    const values = evaluations.map((evaluation) => evaluation!.value);
+    const wrong = values.findIndex((value, valueIndex) => valueIndex > 0 && !setEquals(value, values[0]));
+    if (wrong === -1) {
+      // 包括“多算一次但成立”的交集补集；这里是辅助等式，不是错误行。
       verifiedIndexes.add(index);
       continue;
     }
 
-    const actualSet = new Set(actualElements);
-    const expectedSet = new Set(expectedElements);
-    const missing = expectedElements.filter((element) => !actualSet.has(element));
-    const extra = actualElements.filter((element) => !expectedSet.has(element));
-    if (missing.length > 0 && extra.length === 0) {
-      return {
-        issue: makeIssue(
-          'complement-mismatch',
-          index,
-          quote,
-          expectedLiteral,
-          actualLiteral,
-          `第 ${index + 1} 步的补集应为 ${expectedLiteral}；当前 ${actualLiteral} 漏列了元素 ${missing.join('、')}。`,
-          missing,
-        ),
-        checkStep,
-        verifiedIndexes,
-      };
-    }
-
     return {
-      issue: makeIssue(
-        'wrong-value',
-        index,
-        quote,
-        expectedLiteral,
-        actualLiteral,
-        `按已知集合，第 ${index + 1} 步的补集应为 ${expectedLiteral}，当前写的是 ${actualLiteral}。`,
-        missing,
-        extra,
-      ),
+      issue: makeMismatchIssue(index, quote, segments, evaluations, 0, wrong),
       checkStep,
       verifiedIndexes,
     };

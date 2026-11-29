@@ -14,6 +14,15 @@ function startTrial() {
   });
 }
 
+function startS2() {
+  return practiceReducer(initialPracticeState, {
+    type: 'START_GROUP',
+    groupId: 'trial',
+    questionIds: ['trial-set-union-complement'],
+    sessionId: 'trial-s2-session',
+  });
+}
+
 function writeSteps(state, steps) {
   let next = state;
   while (next.drafts[next.currentIndex].steps.length < steps.length) {
@@ -97,12 +106,7 @@ describe('试用 CSV：原始步骤与首错行对齐', () => {
 
   it('S2 补集漏列且第 1 行留空时，首错行与原始步骤仍对齐', () => {
     const state = submit(
-      practiceReducer(initialPracticeState, {
-        type: 'START_GROUP',
-        groupId: 'trial',
-        questionIds: ['trial-set-union-complement'],
-        sessionId: 'trial-s2-session',
-      }),
+      startS2(),
       '{5}',
       ['', 'A∪B={1,2,3}', 'U\\{1,2,3}={5}'],
     );
@@ -117,6 +121,24 @@ describe('试用 CSV：原始步骤与首错行对齐', () => {
     ]);
     expect(parsed.rows[0].systemLine).toBe('3');
     expect(parsed.rows[0].status).toBe('diagnosed');
+  });
+
+  it('S2 多等号链错误在诊断和 CSV 中都是第 1 行', () => {
+    const state = submit(startS2(), '{4,5}', [
+      'A∪B={1,2}={1,2,3}',
+      'U\\(A∪B)={4,5}',
+    ]);
+    expect(state.drafts[0].diagnosis.status).toBe('process-error');
+    expect(state.drafts[0].diagnosis.firstWrongStepIndex).toBe(0);
+
+    const parsed = parseTrialCsv(toTrialCsv(record(state, [])));
+    expect(parsed.rows[0].question).toBe('S2');
+    expect(parsed.rows[0].steps.split('\n')).toEqual([
+      'A∪B={1,2}={1,2,3}',
+      'U\\(A∪B)={4,5}',
+    ]);
+    expect(parsed.rows[0].systemLine).toBe('1');
+    expect(parsed.rows[0].status).toBe('process-error');
   });
 
   it('旧记录已经丢失空行时保持缺失，不推测补造原文', () => {

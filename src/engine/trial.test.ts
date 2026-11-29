@@ -203,15 +203,80 @@ describe('S2：U={1,2,3,4,5}，求 U\\(A∪B)', () => {
     expect(diagnosis.probe).toContain('删去 A∪B');
   });
 
-  it('取交集补集时能区分并集与交集', () => {
+  it('额外算了一个成立的交集补集时，不把它标成首错行', () => {
+    for (const step of ['U\\(A∩B)={1,3,4,5}', 'U\\{2}={1,3,4,5}']) {
+      const diagnosis = diagnoseAttempt({
+        questionId: 'trial-set-union-complement',
+        finalAnswer: '{4,5}',
+        steps: [step, 'A∪B={1,2,3}', 'U\\(A∪B)={4,5}'],
+      });
+      expect(diagnosis.status).toBe('correct');
+      expect(diagnosis.firstWrongStepIndex).toBeNull();
+      expect(diagnosis.focusStepIndex).toBeNull();
+    }
+  });
+
+  it('辅助等式成立但最终交了交集补集时，只提示核对所求对象', () => {
     const diagnosis = diagnoseAttempt({
       questionId: 'trial-set-union-complement',
       finalAnswer: '{1,3,4,5}',
-      steps: ['U\\{2}={1,3,4,5}'],
+      steps: ['U\\(A∩B)={1,3,4,5}'],
     });
     expect(diagnosis.status).toBe('diagnosed');
     expect(diagnosis.matchedPatternId).toBe('trial-complement-of-intersection');
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+    expect(diagnosis.focusStepIndex).toBeNull();
+    expect(diagnosis.reason).toContain('交集');
+  });
+
+  it('多等号链中的中间关系不成立时，定位整行而不是只看最后答案', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['A∪B={1,2}={1,2,3}', 'U\\(A∪B)={4,5}'],
+    });
+    expect(diagnosis.status).toBe('process-error');
     expect(diagnosis.firstWrongStepIndex).toBe(0);
+    expect(diagnosis.focusStepIndex).toBe(0);
+    expect(diagnosis.stepQuote).toBe('A∪B={1,2}={1,2,3}');
+    expect(diagnosis.evidence).toContain('第 1 步第 2 段');
+    expect(diagnosis.processNote).toContain('结果正确');
+  });
+
+  it('多等号链全链成立时通过', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['U\\(A∪B)=U\\{1,2,3}={4,5}'],
+    });
+    expect(diagnosis.status).toBe('correct');
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+  });
+
+  it('多等号链中间用错交集补集时，即使末尾正确也指出错误', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['U\\(A∪B)=U\\{2}={4,5}'],
+    });
+    expect(diagnosis.status).toBe('process-error');
+    expect(diagnosis.matchedPatternId).toBe('trial-complement-of-intersection');
+    expect(diagnosis.firstWrongStepIndex).toBe(0);
+    expect(diagnosis.stepQuote).toBe('U\\(A∪B)=U\\{2}={4,5}');
+    expect(diagnosis.evidence).toContain('第 2 段');
+  });
+
+  it('超出解析能力时说明已验证到哪一步，不把整步标成已核验', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{5}',
+      steps: ['U\\(A∪B)=补集那一步={4,5}'],
+    });
+    expect(diagnosis.status).toBe('unknown');
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+    expect(diagnosis.focusStepIndex).toBe(0);
+    expect(diagnosis.evidence).toContain('已能复算的片段为 {4,5}');
+    expect(diagnosis.evidence).toContain('不能据此标为已核验');
   });
 });
 

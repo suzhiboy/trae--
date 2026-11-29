@@ -200,7 +200,7 @@ function setStepValueDiagnosis(
     reason: status === 'process-error'
       ? '结果正确，但这一步的集合结果不成立'
       : '这一步的集合结果与已知条件不一致',
-    evidence: `第 ${issue.index + 1} 步「${issue.quote}」不成立；按已知集合应得到 ${issue.expected}，当前写的是 ${issue.actual}。`,
+    evidence: `第 ${issue.index + 1} 步「${issue.quote}」不成立。${issue.detail}`,
     weakNodeIds: [],
     learningPathIds: [],
     steps: [
@@ -220,20 +220,38 @@ function setStepValueDiagnosis(
   };
 }
 
-function setStepCheckDiagnosis(quote: string, index: number): AttemptDiagnosis {
+function setStepCheckDiagnosis(
+  quote: string,
+  index: number,
+  kind: 'complement' | 'partial',
+  verifiedParts: string[],
+): AttemptDiagnosis {
+  const partsText = verifiedParts.length
+    ? `已能复算的片段为 ${verifiedParts.join('、')}；`
+    : '暂时没有可复算的完整片段；';
+  const complement = kind === 'complement';
+
   return {
     isCorrect: false,
     status: 'unknown',
     source: 'rules',
-    reason: '这一步已经尝试补集，但暂时无法复算',
-    evidence: `第 ${index + 1} 步「${quote}」包含补集运算，但当前写法无法解析成集合等式。请核对是否从 U 中删去了 A∪B 的全部元素。`,
+    reason: complement ? '这一步已经尝试补集，但暂时无法复算' : '这一行有一部分暂时无法复算',
+    evidence: complement
+      ? `第 ${index + 1} 步「${quote}」包含补集运算，但当前写法无法解析成完整的集合等式。${partsText}剩余部分不能据此标为已核验，请核对是否从 U 中删去了 A∪B 的全部元素。`
+      : `第 ${index + 1} 步「${quote}」超出本地集合解析能力。${partsText}剩余部分不能据此标为已核验，请补成完整的集合等式。`,
     weakNodeIds: [],
     learningPathIds: [],
-    steps: [
-      '把这一步写成“U\\(A∪B)={…}”的形式。',
-      '先列出 A∪B 的全部元素，再逐个从 U 中删除。',
-      '核对删除后剩余的元素是否完整。',
-    ],
+    steps: complement
+      ? [
+          '把这一步写成“U\\(A∪B)={…}”的形式。',
+          '先列出 A∪B 的全部元素，再逐个从 U 中删除。',
+          '核对删除后剩余的元素是否完整。',
+        ]
+      : [
+          '保留原句，不要把它改写成系统猜测的结论。',
+          '把这一行拆成每一段都能独立复算的集合等式。',
+          '如果使用了补集，请写出 U 中删去了哪些元素。',
+        ],
     confidence: 'low',
     firstWrongStepIndex: null,
     focusStepIndex: index,
@@ -241,7 +259,9 @@ function setStepCheckDiagnosis(quote: string, index: number): AttemptDiagnosis {
     matchedPatternId: null,
     correctedStep: null,
     alternativePatternIds: [],
-    probe: '你能写出 U 中删去 A∪B 后剩下的全部元素吗？',
+    probe: complement
+      ? '你能写出 U 中删去 A∪B 后剩下的全部元素吗？'
+      : '你能把这一步改写成每一段都是“左边=右边”的集合等式吗？',
     processNote: null,
   };
 }
@@ -302,7 +322,12 @@ export function diagnoseAttempt({
 
     // 学生已经尝试补集但写法无法复算：指向这一步，不回头把正确的并集行当成漏步。
     if (analysis.checkStep && !finalAnswerIsCorrect) {
-      return setStepCheckDiagnosis(analysis.checkStep.quote, analysis.checkStep.index);
+      return setStepCheckDiagnosis(
+        analysis.checkStep.quote,
+        analysis.checkStep.index,
+        analysis.checkStep.kind,
+        analysis.checkStep.verifiedParts,
+      );
     }
 
     if (finalAnswerIsCorrect) return correctDiagnosis(rule);
