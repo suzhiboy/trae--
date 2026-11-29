@@ -62,6 +62,42 @@ describe('F2：g(x)=x²-4x+1 求 g(-2)', () => {
   });
 });
 
+describe('F1 的反馈不提前展示 F2 原题', () => {
+  it('追问、建议和变式使用另一道函数题，F2 仍保留独立计算', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'function-negative-input',
+      finalAnswer: '2',
+      steps: ['f(-1)=1-2+3=2'],
+    });
+    expect(diagnosis.matchedPatternId).toBe('negative-linear-term-sign');
+
+    const pattern = questionRules['function-negative-input'].errorPatterns.find(
+      (item) => item.id === 'negative-linear-term-sign',
+    )!;
+    const feedback = [
+      diagnosis.probe ?? '',
+      ...diagnosis.steps,
+      pattern.variant.stem,
+      ...pattern.variant.options.flatMap((option) => [option.text, option.explanation]),
+    ].join('\n');
+
+    expect(feedback).not.toContain('x²-4x+1');
+    expect(feedback).not.toContain('g(-2)');
+    expect(feedback).not.toContain('13');
+    expect(pattern.variant.stem).toContain('p(x)=x²-5x+2');
+
+    const correctOption = pattern.variant.options.find(
+      (option) => option.id === pattern.variant.correctOptionId,
+    )!;
+    expect(correctOption.text).toBe('16');
+    expect(correctOption.explanation).toContain('4+10+2=16');
+
+    const f2 = findAnyQuestion('trial-function-transfer')!;
+    expect(f2.stem).toContain('g(x)=x²-4x+1');
+    expect(f2.correctAnswer).toBe('13');
+  });
+});
+
 describe('S2：U={1,2,3,4,5}，求 U\\(A∪B)', () => {
   it('正确中间步骤加正确补集判为正确，不把 A∪B 标红', () => {
     const diagnosis = diagnoseAttempt({
@@ -85,7 +121,19 @@ describe('S2：U={1,2,3,4,5}，求 U\\(A∪B)', () => {
     expect(diagnosis.focusStepIndex).toBe(0);
   });
 
-  it('把并集误作交集时给出交集原因', () => {
+  it('多算一次交集但等式成立时，不把正确中间步骤标成首错行', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['A∩B={2}', 'A∪B={1,2,3}', 'U\\(A∪B)={4,5}'],
+    });
+    expect(diagnosis.status).toBe('correct');
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+    expect(diagnosis.focusStepIndex).toBeNull();
+    expect(diagnosis.matchedPatternId).toBeNull();
+  });
+
+  it('只提交交集答案时从最终答案推断，不把真实等式标成首错行', () => {
     const diagnosis = diagnoseAttempt({
       questionId: 'trial-set-union-complement',
       finalAnswer: '{2}',
@@ -93,7 +141,63 @@ describe('S2：U={1,2,3,4,5}，求 U\\(A∪B)', () => {
     });
     expect(diagnosis.status).toBe('diagnosed');
     expect(diagnosis.matchedPatternId).toBe('trial-union-as-intersection');
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+    expect(diagnosis.focusStepIndex).toBeNull();
+    expect(diagnosis.evidence).toContain('仅凭最终答案推断');
+  });
+
+  it('把并集写成交集并继续使用该错误结果时，指向写错的那一行', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{1,3,4,5}',
+      steps: ['A∪B={2}', 'U\\{2}={1,3,4,5}'],
+    });
+    expect(diagnosis.status).toBe('diagnosed');
+    expect(diagnosis.matchedPatternId).toBe('trial-union-as-intersection');
     expect(diagnosis.firstWrongStepIndex).toBe(0);
+    expect(diagnosis.focusStepIndex).toBe(0);
+    expect(diagnosis.stepQuote).toBe('A∪B={2}');
+    expect(diagnosis.evidence).toContain('第 1 步');
+  });
+
+  it('已经做了补集但漏列元素时，指向补集行而不是并集行', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{5}',
+      steps: ['A∪B={1,2,3}', 'U\\{1,2,3}={5}'],
+    });
+    expect(diagnosis.status).toBe('diagnosed');
+    expect(diagnosis.matchedPatternId).toBe('trial-complement-missing-elements');
+    expect(diagnosis.firstWrongStepIndex).toBe(1);
+    expect(diagnosis.focusStepIndex).toBe(1);
+    expect(diagnosis.stepQuote).toBe('U\\{1,2,3}={5}');
+    expect(diagnosis.evidence).toContain('漏列了元素 4');
+    expect(diagnosis.reason).not.toContain('漏掉了最后的补集');
+  });
+
+  it('最终答案正确但补集行漏元素时，分别标记结果正确与这一步需要检查', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['A∪B={1,2,3}', 'U\\{1,2,3}={5}'],
+    });
+    expect(diagnosis.status).toBe('process-error');
+    expect(diagnosis.matchedPatternId).toBe('trial-complement-missing-elements');
+    expect(diagnosis.firstWrongStepIndex).toBe(1);
+    expect(diagnosis.processNote).toContain('结果正确');
+  });
+
+  it('补集步骤写法无法复算时提示核对这一行，不再提示漏做补集', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{5}',
+      steps: ['A∪B={1,2,3}', '取补集得到 5'],
+    });
+    expect(diagnosis.status).toBe('unknown');
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+    expect(diagnosis.focusStepIndex).toBe(1);
+    expect(diagnosis.stepQuote).toBe('取补集得到 5');
+    expect(diagnosis.probe).toContain('删去 A∪B');
   });
 
   it('取交集补集时能区分并集与交集', () => {
@@ -105,5 +209,24 @@ describe('S2：U={1,2,3,4,5}，求 U\\(A∪B)', () => {
     expect(diagnosis.status).toBe('diagnosed');
     expect(diagnosis.matchedPatternId).toBe('trial-complement-of-intersection');
     expect(diagnosis.firstWrongStepIndex).toBe(0);
+  });
+});
+
+describe('试用专用题的陌生错答', () => {
+  it.each([
+    ['trial-function-transfer', '7', '函数值求解'],
+    ['trial-set-union-complement', '{7}', '集合运算'],
+  ])('%s 知道题目存在，并给出与本题相关的补充步骤提示', (questionId, answer, label) => {
+    const diagnosis = diagnoseAttempt({ questionId, finalAnswer: answer, steps: [] });
+    expect(diagnosis.status).toBe('unknown');
+    expect(diagnosis.evidence).toContain('本题');
+    expect(diagnosis.evidence).not.toContain('未找到该题目');
+    expect(diagnosis.steps.join('\n')).toContain(label);
+  });
+
+  it('真正未知的题目 ID 仍保留原来的“未找到”处理', () => {
+    const diagnosis = diagnoseAttempt({ questionId: 'missing-question', finalAnswer: '陌生错答', steps: [] });
+    expect(diagnosis.status).toBe('unknown');
+    expect(diagnosis.evidence).toContain('未找到该题目');
   });
 });

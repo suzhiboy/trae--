@@ -160,15 +160,15 @@ const rawRules: Record<string, QuestionRule> = {
         steps: [
           '复习函数值求解，把 x=-1 用括号代入解析式的每一个 x。',
           '单独计算 -2×(-1)=+2，再按顺序合并 1+2+3。',
-          '追问：若 g(x)=x²-4x+1，求 g(-2)，并写出 -4x 代入后的符号。',
+          '追问：若 p(x)=x²-5x+2，求 p(-2)，并写出 -5x 代入后的符号。',
         ],
         variant: {
-          stem: '已知 g(x)=x²-4x+1，则 g(-2) 等于多少？',
+          stem: '已知 p(x)=x²-5x+2，则 p(-2) 等于多少？',
           correctOptionId: 'c',
           options: [
-            { id: 'a', text: '-3', explanation: '这是把 -4×(-2) 错算为 -8 后得到的 4-8+1。' },
-            { id: 'b', text: '5', explanation: '这个值没有同时正确处理平方项与一次项。' },
-            { id: 'c', text: '13', explanation: '正确，g(-2)=4+8+1=13。' },
+            { id: 'a', text: '-4', explanation: '这是把 -5×(-2) 错算为 -10 后得到的 4-10+2。' },
+            { id: 'b', text: '8', explanation: '这是把平方项 (-2)² 错算为 -4 后得到的 -4+10+2。' },
+            { id: 'c', text: '16', explanation: '正确，p(-2)=4+10+2=16。' },
           ],
         },
       },

@@ -7,6 +7,7 @@ import type {
 } from '../types';
 import { buildLearningPath, diagnose } from './diagnose';
 import { normalizeAnswer } from './normalize';
+import { analyzeSetSteps, type SetStepIssue } from './setSteps';
 import { analyzeFunctionSteps } from './stepAnalysis';
 
 interface PatternDiagnosisOptions {
@@ -188,6 +189,63 @@ function processMismatchDiagnosis(quote: string, index: number): AttemptDiagnosi
   };
 }
 
+function setStepValueDiagnosis(
+  issue: SetStepIssue,
+  status: 'process-error' | 'unknown',
+): AttemptDiagnosis {
+  return {
+    isCorrect: false,
+    status,
+    source: 'rules',
+    reason: status === 'process-error'
+      ? '结果正确，但这一步的集合结果不成立'
+      : '这一步的集合结果与已知条件不一致',
+    evidence: `第 ${issue.index + 1} 步「${issue.quote}」不成立；按已知集合应得到 ${issue.expected}，当前写的是 ${issue.actual}。`,
+    weakNodeIds: [],
+    learningPathIds: [],
+    steps: [
+      '对照题干给出的全集和集合，重新计算这一步。',
+      '把这一步写成“左边=右边”的集合等式，再提交一次。',
+      '如果无法确定该用交集还是并集，先回答下面的追问。',
+    ],
+    confidence: 'medium',
+    firstWrongStepIndex: issue.index,
+    focusStepIndex: issue.index,
+    stepQuote: issue.quote,
+    matchedPatternId: null,
+    correctedStep: null,
+    alternativePatternIds: [],
+    probe: `这一步应得到 ${issue.expected}；你算出 ${issue.actual} 时用了哪一步运算？`,
+    processNote: status === 'process-error' ? '结果正确，但这一步需要检查。' : null,
+  };
+}
+
+function setStepCheckDiagnosis(quote: string, index: number): AttemptDiagnosis {
+  return {
+    isCorrect: false,
+    status: 'unknown',
+    source: 'rules',
+    reason: '这一步已经尝试补集，但暂时无法复算',
+    evidence: `第 ${index + 1} 步「${quote}」包含补集运算，但当前写法无法解析成集合等式。请核对是否从 U 中删去了 A∪B 的全部元素。`,
+    weakNodeIds: [],
+    learningPathIds: [],
+    steps: [
+      '把这一步写成“U\\(A∪B)={…}”的形式。',
+      '先列出 A∪B 的全部元素，再逐个从 U 中删除。',
+      '核对删除后剩余的元素是否完整。',
+    ],
+    confidence: 'low',
+    firstWrongStepIndex: null,
+    focusStepIndex: index,
+    stepQuote: quote,
+    matchedPatternId: null,
+    correctedStep: null,
+    alternativePatternIds: [],
+    probe: '你能写出 U 中删去 A∪B 后剩下的全部元素吗？',
+    processNote: null,
+  };
+}
+
 export function diagnoseAttempt({
   questionId,
   finalAnswer,
@@ -218,7 +276,39 @@ export function diagnoseAttempt({
     };
   }
 
-  // 1. 代入求值题：逐行验证等式，区分代入符号错误与最后一步加法错误。
+  const verifiedStepIndexes = new Set<number>();
+
+  // 1. 集合运算题：逐行复算等式，再根据后续是否继续取补集判断错在哪。
+  if (rule.stepModel?.kind === 'set-union-complement') {
+    const analysis = analyzeSetSteps(studentSteps, rule.stepModel);
+    analysis.verifiedIndexes.forEach((index) => verifiedStepIndexes.add(index));
+
+    if (analysis.issue) {
+      const pattern = analysis.issue.patternId
+        ? rule.errorPatterns.find((item) => item.id === analysis.issue?.patternId)
+        : undefined;
+      if (pattern) {
+        const status = finalAnswerIsCorrect ? 'process-error' : 'diagnosed';
+        return patternDiagnosis(pattern, status, {
+          firstWrongStepIndex: analysis.issue.index,
+          focusStepIndex: analysis.issue.index,
+          stepQuote: analysis.issue.quote,
+          stepDetail: analysis.issue.detail,
+          processNote: status === 'process-error' ? '结果正确，但这一步需要检查。' : null,
+        });
+      }
+      return setStepValueDiagnosis(analysis.issue, finalAnswerIsCorrect ? 'process-error' : 'unknown');
+    }
+
+    // 学生已经尝试补集但写法无法复算：指向这一步，不回头把正确的并集行当成漏步。
+    if (analysis.checkStep && !finalAnswerIsCorrect) {
+      return setStepCheckDiagnosis(analysis.checkStep.quote, analysis.checkStep.index);
+    }
+
+    if (finalAnswerIsCorrect) return correctDiagnosis(rule);
+  }
+
+  // 2. 代入求值题：逐行验证等式，区分代入符号错误与最后一步加法错误。
   if (rule.stepModel?.kind === 'function-substitution') {
     const analysis = analyzeFunctionSteps(studentSteps, rule.stepModel);
 
@@ -309,6 +399,9 @@ export function diagnoseAttempt({
           stepQuote: studentSteps[stepIndex],
         });
       }
+
+      // 已经复算为真的等式不能作为首错行；例如多算一次且结果正确的 A∩B。
+      if (verifiedStepIndexes.has(stepIndex)) continue;
 
       const status = finalAnswerIsCorrect ? 'process-error' : 'diagnosed';
       return patternDiagnosis(pattern, status, {

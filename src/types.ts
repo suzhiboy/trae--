@@ -79,12 +79,26 @@ export interface FunctionSubstitutionModel {
   arithmeticHint: string;
 }
 
+/** 集合运算题：逐行复算 A∪B、A∩B 与补集，避免只凭符号签名判错。 */
+export interface SetUnionComplementModel {
+  kind: 'set-union-complement';
+  labels: { universe: string; a: string; b: string };
+  universe: string[];
+  a: string[];
+  b: string[];
+  unionAsIntersectionPatternId: string;
+  complementOfIntersectionPatternId: string;
+  complementMismatchPatternId: string;
+}
+
+export type QuestionStepModel = FunctionSubstitutionModel | SetUnionComplementModel;
+
 export interface QuestionRule {
   targetNodeId: string;
   correctAnswers: string[];
   correctEvidence: string;
   errorPatterns: ErrorPattern[];
-  stepModel?: FunctionSubstitutionModel;
+  stepModel?: QuestionStepModel;
 }
 
 export type AttemptStatus = 'correct' | 'diagnosed' | 'process-error' | 'unknown';

@@ -1,5 +1,5 @@
-import { knowledgeEdges, knowledgeNodes, questions } from '../data/knowledge';
-import { questionRules } from '../data/practiceRules';
+import { knowledgeEdges, knowledgeNodes } from '../data/knowledge';
+import { getQuestionRule } from '../data/practiceRules';
 import type { DiagnosisResult, QuestionRule } from '../types';
 import { normalizeAnswer } from './normalize';
 
@@ -84,8 +84,8 @@ function unknownResult(rule?: QuestionRule): DiagnosisResult {
 }
 
 export function diagnose(questionId: string, studentAnswer: string): DiagnosisResult {
-  const question = questions.find((item) => item.id === questionId);
-  const rule = question ? questionRules[questionId] : undefined;
+  // 规则同时覆盖主题库和试用专用题；只有未知题目 ID 才提示“题库中未找到”。
+  const rule = getQuestionRule(questionId);
   if (!rule) return unknownResult();
 
   const normalizedAnswer = normalizeAnswer(studentAnswer);

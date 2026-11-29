@@ -71,7 +71,9 @@ export default function DiagnosisPanel({
   const focusTitle = diagnosis.firstWrongStepIndex !== null
     ? '错在哪一行'
     : focusIndex !== null
-      ? '这一步是对的，但还差最后一步'
+      ? diagnosis.status === 'unknown'
+        ? '这一步需要核对'
+        : '这一步是对的，但还差最后一步'
       : '';
 
   return (

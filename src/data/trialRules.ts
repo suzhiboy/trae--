@@ -123,6 +123,16 @@ const rawTrialRules: Record<string, QuestionRule> = {
     targetNodeId: 'set-operations',
     correctAnswers: ['{4,5}', '4,5', 'U\\(A∪B)={4,5}', 'U\\{1,2,3}={4,5}'],
     correctEvidence: 'A∪B={1,2,3}，所以它在 U 中的补集为 U\\{1,2,3}={4,5}。',
+    stepModel: {
+      kind: 'set-union-complement',
+      labels: { universe: 'U', a: 'A', b: 'B' },
+      universe: ['1', '2', '3', '4', '5'],
+      a: ['1', '2'],
+      b: ['2', '3'],
+      unionAsIntersectionPatternId: 'trial-union-as-intersection',
+      complementOfIntersectionPatternId: 'trial-complement-of-intersection',
+      complementMismatchPatternId: 'trial-complement-missing-elements',
+    },
     errorPatterns: [
       {
         id: 'trial-union-complement-omitted',
@@ -195,6 +205,31 @@ const rawTrialRules: Record<string, QuestionRule> = {
             { id: 'a', text: '{1,3,4,5}', explanation: '正确，A∩B={2}，在 U 中排除 2。' },
             { id: 'b', text: '{4,5}', explanation: '这是 U\\(A∪B)，取错了集合。' },
             { id: 'c', text: '{1,2,3}', explanation: '这是 A∪B，还没有取补集。' },
+          ],
+        },
+      },
+      {
+        id: 'trial-complement-missing-elements',
+        answers: ['{5}'],
+        stepSignatures: [],
+        weakNodeId: 'set-operations',
+        reason: '补集运算漏掉了集合中的部分元素',
+        evidence: '{5} 只保留了 U 中剩余的 5；A∪B={1,2,3}，从 U={1,2,3,4,5} 中删去 1、2、3 后还应保留 4。',
+        stepEvidence: '你的补集只写出了 5；U 中删去 A∪B 后还应保留 4。',
+        correction: 'U\\(A∪B)=U\\{1,2,3}={4,5}：4 和 5 都要保留。',
+        probe: '从 U 中删去 A∪B 后，还剩哪些元素？',
+        steps: [
+          '先写出 A∪B={1,2,3}，确认要从 U 中删去的全部元素。',
+          '从 U={1,2,3,4,5} 中逐个删去 1、2、3，剩下 4 和 5。',
+          '追问：若 U={1,2,3,4,5,6}、A={1,2}、B={2,4}，求 A∪B 在 U 中的补集。',
+        ],
+        variant: {
+          stem: '设 U={1,2,3,4,5,6}，A={1,2,3}，B={2,4,5}，则 U\\(A∪B) 是哪一个？',
+          correctOptionId: 'b',
+          options: [
+            { id: 'a', text: '{5,6}', explanation: '多保留了 5；5 属于 B，应从 U 中删去。' },
+            { id: 'b', text: '{6}', explanation: '正确，A∪B={1,2,3,4,5}，全集中只剩 6。' },
+            { id: 'c', text: '{1,3,4,5,6}', explanation: '这是 U\\(A∩B)，把交集与并集弄反了。' },
           ],
         },
       },
