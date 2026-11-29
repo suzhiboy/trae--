@@ -1156,6 +1156,75 @@ describe('核验层：集合元素个数与后续问法', () => {
     });
   });
 
+  it.each(['3', '3个', '3 个元素', '一共3个元素'])('元素个数接受自然数量单位：%s', (answer) => {
+    expect(checkQuestionAnswer(
+      '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集的元素个数',
+      [],
+      answer,
+    )).toMatchObject({ status: 'verified', expected: '3' });
+  });
+
+  it('数量单位写错数值时判冲突并给出期望值', () => {
+    const result = checkQuestionAnswer(
+      '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集的元素个数',
+      [],
+      '4个元素',
+    );
+    expect(result).toMatchObject({ status: 'conflict', expected: '3' });
+    expect(result.detail).toContain('3 个元素');
+  });
+
+  it('问元素个数时集合答案提示类型不符，问补集本身时同一答案通过', () => {
+    const count = checkQuestionAnswer(
+      '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集的元素个数',
+      [],
+      '{3,4,5}',
+    );
+    expect(count).toMatchObject({ status: 'conflict', expected: '3' });
+    expect(count.detail).toContain('是一个集合');
+
+    expect(checkQuestionAnswer(
+      '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集',
+      [],
+      '{3,4,5}',
+    )).toMatchObject({ status: 'verified', expected: '{3,4,5}' });
+  });
+
+  it.each(['', '大约3到4个', '3个或4个'])('数量表述无法完整解析时保持未核验：%s', (answer) => {
+    expect(checkQuestionAnswer(
+      '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集的元素个数',
+      [],
+      answer,
+    )).toMatchObject({ status: 'unverified' });
+  });
+
+  it('换一组元素和正确数量后，数量单位仍按新集合核验', () => {
+    const question = '设 U={1,2,3,4,5,6}，A={1,2}，求 A 在 U 中的补集的元素个数';
+    expect(checkQuestionAnswer(question, [], '4个元素')).toMatchObject({ status: 'verified', expected: '4' });
+    expect(checkQuestionAnswer(question, [], '3个元素')).toMatchObject({ status: 'conflict', expected: '4' });
+  });
+
+  it('“有几个元素”并使用数量单位时同样通过', () => {
+    expect(checkQuestionAnswer(
+      '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集有几个元素',
+      [],
+      '3个',
+    )).toMatchObject({ status: 'verified', expected: '3' });
+  });
+
+  it('数量单位只在求基数时生效，不放宽函数和普通集合答案', () => {
+    expect(checkQuestionAnswer('已知 f(x)=x，求 2f(3)', [], '6个').status).not.toBe('verified');
+    expect(checkQuestionAnswer('设 A={1,2}，B={2,3}，求 A∩B', [], '1个').status).not.toBe('verified');
+  });
+
+  it('元素个数的数量单位在变式判分入口同样生效', () => {
+    const stem = '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集的元素个数';
+    expect(judgeVariantAnswer({ stem, answer: '3' }, '3个元素')).toEqual({ correct: true });
+    expect(judgeVariantAnswer({ stem, answer: '3' }, '一共3个元素')).toEqual({ correct: true });
+    expect(judgeVariantAnswer({ stem, answer: '3' }, '4个元素')).toEqual({ correct: false });
+    expect(judgeVariantAnswer({ stem, answer: '3' }, '大约3到4个')).toEqual({ correct: false });
+  });
+
   it.each([
     '设 A={1,2}，B={2,3}，求 A∩B 的子集个数',
     '设 A={1,2}，B={2,3}，求 A∩B 的元素之和',

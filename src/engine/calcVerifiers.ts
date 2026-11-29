@@ -1153,6 +1153,25 @@ function parseSetLiteral(raw: string): SetValue | null {
   return values.size > 0 ? values : null;
 }
 
+/**
+ * 元素个数的自然写法：3、3个、3 个元素、一共3个元素。
+ * 只在整个答案都能读成一个数量时取数；区间、并列备选或多余字词一律返回 null，
+ * 不能因为答案里出现了正确数字就判对。
+ */
+function parseCardinalityAnswer(answer: string): number | null {
+  const text = normalizeAnswer(answer);
+  if (!text) return null;
+  const match = /^(?:一共有|总共有|共有|一共|总共|共)?([0-9]+)(?:个)?(?:元素)?$/.exec(text);
+  if (!match) return parseNumericAnswer(answer);
+  return Number(match[1]);
+}
+
+/** 只有明确写了花括号或空集记号时才当作集合答案，避免把“3个”“3个或4个”误判成集合。 */
+function looksLikeSetAnswer(answer: string): boolean {
+  const text = normalizeAnswer(answer);
+  return text.includes('{') || text.includes('}') || text === '∅' || text === '空集';
+}
+
 function parseSetContext(question: string): SetContext | null {
   const text = normalizeMathText(question);
   const sets = new Map<string, SetValue>();
@@ -1313,9 +1332,9 @@ function checkSetAnswer(question: string, answer: string): AnswerCheck | null {
 
   if (request.cardinality) {
     const expectedText = String(expected.size);
-    const claimed = parseNumericAnswer(answer);
+    const claimed = parseCardinalityAnswer(answer);
     if (claimed === null) {
-      const claimedSet = parseSetLiteral(answer);
+      const claimedSet = looksLikeSetAnswer(answer) ? parseSetLiteral(answer) : null;
       if (claimedSet) {
         return {
           status: 'conflict',
