@@ -1,7 +1,8 @@
 import { lazy, Suspense, useState } from 'react';
 import { Check, Clipboard, RotateCcw } from 'lucide-react';
-import { knowledgeNodes, questions } from '../../data/knowledge';
+import { knowledgeNodes } from '../../data/knowledge';
 import { stemLatex } from '../../data/highSchool';
+import { findAnyQuestion } from '../../data/trial';
 import { rowsFromSessionReport } from '../../engine/teacher';
 import type { PracticeAttempt, SessionReport } from '../../types';
 import LearningPath from '../LearningPath';
@@ -51,7 +52,7 @@ export function buildPlainTextReport(report: SessionReport, groupTitle: string):
   ];
 
   report.attempts.forEach((attempt, index) => {
-    const question = questions.find((item) => item.id === attempt.questionId);
+    const question = findAnyQuestion(attempt.questionId);
     lines.push(`${index + 1}. ${question?.stem ?? attempt.questionId}`);
     if (attempt.kind !== 'answered') {
       lines.push(`状态：${attempt.kind === 'skipped' ? '已跳过' : '我不会'}；用时：${attempt.elapsedSeconds} 秒；未生成诊断。`, '');
@@ -100,10 +101,16 @@ export default function SessionSummary({
   report,
   groupTitle,
   onRedoWrong,
+  allowRedo = true,
+  showCsvExport = true,
 }: {
   report: SessionReport;
   groupTitle: string;
   onRedoWrong: () => void;
+  /** 试用模式不开放错题重练，避免同一题被重复编号。 */
+  allowRedo?: boolean;
+  /** 试用模式使用专属 CSV 导出，不显示普通会话报告导出。 */
+  showCsvExport?: boolean;
 }) {
   const [copied, setCopied] = useState<'idle' | 'done' | 'failed'>('idle');
   const unanswered = report.attempts.filter((attempt) => attempt.kind === 'unanswered').length;
@@ -133,7 +140,7 @@ export default function SessionSummary({
             {copied === 'done' ? <Check aria-hidden="true" /> : <Clipboard aria-hidden="true" />}
             {copied === 'done' ? '已复制' : '复制纯文本报告'}
           </button>
-          {wrongCount > 0 && (
+          {allowRedo && wrongCount > 0 && (
             <button type="button" data-testid="practice-redo-wrong" className="solid-button" onClick={onRedoWrong}>
               <RotateCcw aria-hidden="true" />只重做错题（{wrongCount}）
             </button>
@@ -159,16 +166,18 @@ export default function SessionSummary({
         <span>变式首次答对 {variantFirstTry} / 尝试 {variantAttempts.length}</span>
       </div>
 
-      <CsvExportBar
-        buildRows={(studentId) => rowsFromSessionReport(report, groupTitle, studentId)}
-        filenamePrefix={`会话报告-${groupTitle}`}
-        note="CSV 只包含本次会话的真实作答，可粘贴到教师视图聚合。"
-        testId="practice-export-csv"
-      />
+      {showCsvExport && (
+        <CsvExportBar
+          buildRows={(studentId) => rowsFromSessionReport(report, groupTitle, studentId)}
+          filenamePrefix={`会话报告-${groupTitle}`}
+          note="CSV 只包含本次会话的真实作答，可粘贴到教师视图聚合。"
+          testId="practice-export-csv"
+        />
+      )}
 
       <div className="practice-summary__attempts" data-lenis-prevent>
         {report.attempts.map((attempt, index) => {
-          const question = questions.find((item) => item.id === attempt.questionId);
+          const question = findAnyQuestion(attempt.questionId);
           return (
             <article key={`${attempt.questionId}-${index}`}>
               <span>{String(index + 1).padStart(2, '0')}</span>
