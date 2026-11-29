@@ -232,6 +232,8 @@ export const stemLatex: Record<string, string> = {
   'arithmetic-sequence-sum': '等差数列 $\\{a_n\\}$ 中，$a_1=2$，公差 $d=3$，求前 $5$ 项和 $S_5$',
   'classical-probability-coins': '掷两枚公平硬币，求恰好出现一枚正面的概率',
   'classical-probability-die': '掷一枚公平六面骰，求点数大于 $4$ 的概率',
+  'trial-function-transfer': '已知 $g(x)=x^2-4x+1$，求 $g(-2)$',
+  'trial-set-union-complement': '设 $U=\\{1,2,3,4,5\\}$，$A=\\{1,2\\}$，$B=\\{2,3\\}$，求 $\\complement_U(A\\cup B)$',
 };
 
 /* ---------- 追问验证：薄弱节点 → 可再次验证的题目 ---------- */

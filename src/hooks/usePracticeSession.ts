@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { questions } from '../data/knowledge';
 import { getPracticeGroup, type PracticeGroup } from '../data/practiceGroups';
-import { questionRules } from '../data/practiceRules';
+import { getQuestionRule } from '../data/practiceRules';
+import { TRIAL_QUESTION_IDS } from '../data/trial';
 import { diagnoseAttempt } from '../engine/attempt';
 import { summarizeSession } from '../engine/session';
 import { activeAiRequest, useAiSettings } from '../services/aiCredential';
@@ -77,7 +78,10 @@ export const initialPracticeState: PracticeSessionState = {
   announcement: '请选择题组开始练习。',
 };
 
-const questionIds = new Set(questions.map((question) => question.id));
+const questionIds = new Set([
+  ...questions.map((question) => question.id),
+  ...TRIAL_QUESTION_IDS,
+]);
 const phases = new Set<PracticePhase>(['idle', 'answering', 'diagnosed', 'verifying', 'summary']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -296,7 +300,7 @@ export function practiceReducer(
       const draft = currentDraft(state);
       const diagnosis = draft?.diagnosis;
       if (!draft || !diagnosis || state.phase !== 'verifying' || !diagnosis.matchedPatternId) return state;
-      const pattern = questionRules[draft.questionId]?.errorPatterns.find(
+      const pattern = getQuestionRule(draft.questionId)?.errorPatterns.find(
         (item) => item.id === diagnosis.matchedPatternId,
       );
       const option = pattern?.variant.options.find((item) => item.id === action.optionId);
@@ -373,7 +377,7 @@ export function practiceReducer(
 function selectedOptionId(diagnosis: AttemptDiagnosis, questionId: string, value: unknown): string | null {
   const canVerify = diagnosis.status === 'diagnosed' || diagnosis.status === 'process-error';
   if (!canVerify || typeof value !== 'string' || !diagnosis.matchedPatternId) return null;
-  const pattern = questionRules[questionId]?.errorPatterns.find(
+  const pattern = getQuestionRule(questionId)?.errorPatterns.find(
     (item) => item.id === diagnosis.matchedPatternId,
   );
   return pattern?.variant.options.some((option) => option.id === value) ? value : null;
@@ -385,7 +389,7 @@ function verificationFromSelection(
   optionId: string | null,
 ): VerificationStatus {
   if (!optionId) return verificationFor(diagnosis);
-  const pattern = questionRules[questionId]?.errorPatterns.find(
+  const pattern = getQuestionRule(questionId)?.errorPatterns.find(
     (item) => item.id === diagnosis.matchedPatternId,
   );
   if (!pattern) return 'not-required';

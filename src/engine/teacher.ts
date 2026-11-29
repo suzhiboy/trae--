@@ -1,4 +1,4 @@
-import { questions } from '../data/knowledge';
+import { findAnyQuestion } from '../data/trial';
 import type { DiagnosisRecord, SessionReport } from '../types';
 
 /**
@@ -378,7 +378,7 @@ export function rowsFromSessionReport(
 ): ReportRow[] {
   const createdAt = new Date(completedAt).toISOString();
   return report.attempts.map((attempt) => {
-    const question = questions.find((item) => item.id === attempt.questionId);
+    const question = findAnyQuestion(attempt.questionId);
     const diagnosis = attempt.diagnosis;
     const status = diagnosis?.status ?? attempt.kind;
     const errorCause = diagnosis?.reason

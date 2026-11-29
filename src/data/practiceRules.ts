@@ -1,5 +1,6 @@
 import type { ErrorPattern, QuestionRule } from '../types';
 import { normalizeAnswer } from '../engine/normalize';
+import { trialQuestionRules } from './trialRules';
 
 const rawRules: Record<string, QuestionRule> = {
   'set-union-basic': {
@@ -738,3 +739,8 @@ export const questionRules: Record<string, QuestionRule> = Object.fromEntries(
     },
   ]),
 );
+
+/** 主题库与试用专用题共用同一套诊断逻辑；试用规则不会进入 questionRules 目录。 */
+export function getQuestionRule(questionId: string): QuestionRule | undefined {
+  return questionRules[questionId] ?? trialQuestionRules[questionId];
+}

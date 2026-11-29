@@ -1,4 +1,4 @@
-import { questions } from './knowledge';
+import { findAnyQuestion, trialGroup } from './trial';
 
 export interface PracticeGroup {
   id: string;
@@ -67,12 +67,13 @@ export const practiceGroups: PracticeGroup[] = [
 ];
 
 export function getPracticeGroup(groupId: string | null): PracticeGroup | null {
+  if (groupId === trialGroup.id) return trialGroup;
   return practiceGroups.find((group) => group.id === groupId) ?? null;
 }
 
 export function getGroupQuestions(group: PracticeGroup) {
   return group.questionIds.map((questionId) => {
-    const question = questions.find((item) => item.id === questionId);
+    const question = findAnyQuestion(questionId);
     if (!question) throw new Error(`题组包含未知题目：${questionId}`);
     return question;
   });

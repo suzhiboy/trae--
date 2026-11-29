@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, FileSearch, Fingerprint, ShieldQuestion } from 'lucide-react';
 import { knowledgeNodes } from '../../data/knowledge';
-import { questionRules } from '../../data/practiceRules';
+import { getQuestionRule } from '../../data/practiceRules';
 import type { PracticeDraft, PracticeAction } from '../../hooks/usePracticeSession';
 import type { ErrorPattern, Question } from '../../types';
 import type { Dispatch } from 'react';
@@ -59,11 +59,12 @@ export default function DiagnosisPanel({
   const copy = isAi ? aiCopy : isAmbiguous
     ? { title: '同一错答，有两种待确认的原因', label: 'POSSIBLE CAUSES' }
     : statusCopy[diagnosis.status];
+  const rule = getQuestionRule(question.id);
   const pattern = diagnosis.matchedPatternId
-    ? questionRules[question.id]?.errorPatterns.find((item) => item.id === diagnosis.matchedPatternId)
+    ? rule?.errorPatterns.find((item) => item.id === diagnosis.matchedPatternId)
     : undefined;
   const alternatives = diagnosis.alternativePatternIds
-    .map((id) => questionRules[question.id]?.errorPatterns.find((item) => item.id === id))
+    .map((id) => rule?.errorPatterns.find((item) => item.id === id))
     .filter((item): item is ErrorPattern => !!item);
   const canVerify = (diagnosis.status === 'diagnosed' || diagnosis.status === 'process-error') && !!pattern;
   const focusIndex = diagnosis.focusStepIndex;

@@ -1,4 +1,4 @@
-import { questionRules } from '../data/practiceRules';
+import { getQuestionRule } from '../data/practiceRules';
 import type {
   AttemptDiagnosis,
   DiagnoseAttemptInput,
@@ -193,7 +193,7 @@ export function diagnoseAttempt({
   finalAnswer,
   steps,
 }: DiagnoseAttemptInput): AttemptDiagnosis {
-  const rule = questionRules[questionId];
+  const rule = getQuestionRule(questionId);
   const studentSteps = Array.isArray(steps)
     ? steps.map((step) => (typeof step === 'string' ? step : ''))
     : [];
@@ -320,8 +320,8 @@ export function diagnoseAttempt({
     }
   }
 
+  if (finalAnswerIsCorrect) return correctDiagnosis(rule);
   const base = diagnose(questionId, finalAnswer);
-  if (base.isCorrect) return correctDiagnosis(rule);
 
   // 3. 草稿已经写出正确答案、最终答案却不同：优先提示抄写/转录，不猜知识点。
   if (studentSteps.some((step) => stepShowsCorrectResult(step, rule))) {
