@@ -56,9 +56,12 @@ export default function DiagnosisPanel({
 
   const isAi = diagnosis.source === 'ai';
   const isAmbiguous = diagnosis.status === 'unknown' && diagnosis.alternativePatternIds.length > 0;
+  const answerCorrectStepPending = diagnosis.status === 'unknown' && diagnosis.isCorrect;
   const copy = isAi ? aiCopy : isAmbiguous
     ? { title: '同一错答，有两种待确认的原因', label: 'POSSIBLE CAUSES' }
-    : statusCopy[diagnosis.status];
+    : answerCorrectStepPending
+      ? { title: '最终答案正确，但过程尚未核验', label: 'ANSWER OK · STEP UNVERIFIED' }
+      : statusCopy[diagnosis.status];
   const rule = getQuestionRule(question.id);
   const pattern = diagnosis.matchedPatternId
     ? rule?.errorPatterns.find((item) => item.id === diagnosis.matchedPatternId)
@@ -89,10 +92,13 @@ export default function DiagnosisPanel({
         <div><span>参考答案</span><strong>{question.correctAnswer}</strong></div>
       </div>
 
-      {diagnosis.status === 'process-error' && (
+      {diagnosis.isCorrect && diagnosis.status !== 'correct' && (
         <div className="practice-result-split">
           <div><CheckCircle2 aria-hidden="true" /><span>结果</span><strong>最终答案正确</strong></div>
-          <div><AlertTriangle aria-hidden="true" /><span>过程</span><strong>这一步需要检查</strong></div>
+          <div>
+            <AlertTriangle aria-hidden="true" /><span>过程</span>
+            <strong>{diagnosis.status === 'process-error' ? '这一步需要检查' : '这一步尚未核验'}</strong>
+          </div>
         </div>
       )}
 

@@ -5,6 +5,8 @@ export type SetStepIssueKind =
   | 'union-as-intersection'
   | 'complement-of-intersection'
   | 'complement-mismatch'
+  /** 辅助计算的是交集补集，只是漏列了元素；不是把并集取成了交集。 */
+  | 'auxiliary-missing'
   | 'wrong-value';
 
 export interface SetStepIssue {
@@ -25,6 +27,8 @@ export interface SetStepCheck {
   kind: 'complement' | 'partial';
   /** 已经能复算出的片段；用于如实说明核验到了哪一步。 */
   verifiedParts: string[];
+  /** 这一行出现、但题干和草稿都没有定义的单个字母符号（如未说明的 C）。 */
+  undefinedSymbols: string[];
 }
 
 export interface SetStepsAnalysis {
@@ -186,6 +190,24 @@ export function analyzeSetSteps(
   const verifiedIndexes = new Set<number>();
   let checkStep: SetStepsAnalysis['checkStep'] = null;
 
+  // 题干给出的集合名，加上学生在草稿里用“C={…}”这类写法定义的辅助集合。
+  const definedLabels = new Set([
+    normalizeAnswer(model.labels.universe),
+    normalizeAnswer(model.labels.a),
+    normalizeAnswer(model.labels.b),
+  ]);
+  for (const step of steps) {
+    const [head, ...rest] = normalizeAnswer(step).split('=');
+    if (!head || rest.length === 0 || !/^[a-z]$/.test(head)) continue;
+    if (parseSet(rest[0] ?? '')) definedLabels.add(head);
+  }
+  const undefinedSymbolsOf = (segments: string[], evaluations: Array<SegmentEvaluation | null>): string[] =>
+    [...new Set(segments.filter(
+      (segment, segmentIndex) => !evaluations[segmentIndex]
+        && /^[a-z]$/.test(segment)
+        && !definedLabels.has(segment),
+    ))];
+
   const makeIssue = (
     kind: SetStepIssueKind,
     index: number,
@@ -227,15 +249,41 @@ export function analyzeSetSteps(
     const actual = setLiteral(wrong.value);
     const segment = segments[wrongIndex];
     const linePrefix = `第 ${lineIndex + 1} 步第 ${wrongIndex + 1} 段 ${segment}`;
+    const missing = [...baseline.value].filter((element) => !wrong.value.has(element));
+    const extra = [...wrong.value].filter((element) => !baseline.value.has(element));
 
-    if (evaluations.some((entry) => entry && isIntersectionComplement(entry, computed))) {
+    // 真正用错集合：这一行以所求的 U\(A∪B) 为基准，却把交集补集当成它的结果。
+    const baselineIsRequestedComplement = baseline.kind === 'complement-union'
+      || (
+        baseline.kind === 'complement-set'
+        && !!baseline.base
+        && setEquals(baseline.base, new Set(computed.union))
+      );
+    if (baselineIsRequestedComplement && isIntersectionComplement(wrong, computed)) {
       return makeIssue(
         'complement-of-intersection',
         lineIndex,
         quote,
         expected,
         actual,
-        `${linePrefix} 复算为 ${actual}，与这一行前面的 ${expected} 不相等；这一步算的是交集的补集，而题目要求 U\\(A∪B)=${computed.unionLiteral} 的补集 ${computed.complementUnionLiteral}。`,
+        `${linePrefix} 复算为 ${actual}，与这一行前面的 ${expected} 不相等；这一行把所求的 U\\(A∪B)=${computed.unionLiteral} 的补集 ${computed.complementUnionLiteral} 换成了交集 A∩B=${computed.intersectionLiteral} 的补集 ${actual}，两者不是同一个集合。`,
+      );
+    }
+
+    // 辅助计算本身就在求交集补集，只是漏列了元素：不能归入“把并集当交集”。
+    if (
+      isIntersectionComplement(baseline, computed)
+      && missing.length > 0
+      && extra.length === 0
+    ) {
+      return makeIssue(
+        'auxiliary-missing',
+        lineIndex,
+        quote,
+        expected,
+        actual,
+        `${linePrefix} 应为 ${expected}；这一步是对交集补集的辅助计算，当前 ${actual} 漏列了元素 ${missing.join('、')}。题目最终要求的是 U\\(A∪B)=${computed.unionLiteral} 的补集 ${computed.complementUnionLiteral}，请把辅助结果补全。`,
+        missing,
       );
     }
 
@@ -255,10 +303,6 @@ export function analyzeSetSteps(
     }
 
     if (baseline.kind === 'complement-union' || baseline.kind === 'complement-set') {
-      const actualSet = wrong.value;
-      const expectedSet = baseline.value;
-      const missing = [...expectedSet].filter((element) => !actualSet.has(element));
-      const extra = [...actualSet].filter((element) => !expectedSet.has(element));
       if (missing.length > 0 && extra.length === 0) {
         return makeIssue(
           'complement-mismatch',
@@ -300,14 +344,14 @@ export function analyzeSetSteps(
     const equalsAt = normalized.indexOf('=');
     if (equalsAt < 0) {
       if (looksLikeComplement(normalized)) {
-        checkStep ??= { index, quote, kind: 'complement', verifiedParts: [] };
+        checkStep ??= { index, quote, kind: 'complement', verifiedParts: [], undefinedSymbols: [] };
       }
       continue;
     }
 
     const segments = normalized.split('=');
     if (segments.some((segment) => !segment)) {
-      checkStep ??= { index, quote, kind: 'partial', verifiedParts: [] };
+      checkStep ??= { index, quote, kind: 'partial', verifiedParts: [], undefinedSymbols: [] };
       continue;
     }
 
@@ -342,6 +386,7 @@ export function analyzeSetSteps(
         quote,
         kind: looksLikeComplement(normalized) ? 'complement' : 'partial',
         verifiedParts,
+        undefinedSymbols: undefinedSymbolsOf(segments, evaluations),
       };
       continue;
     }

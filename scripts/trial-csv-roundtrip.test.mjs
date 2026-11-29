@@ -141,6 +141,63 @@ describe('试用 CSV：原始步骤与首错行对齐', () => {
     expect(parsed.rows[0].status).toBe('process-error');
   });
 
+  it('S2 未定义 C 的草稿在 CSV 中没有已确认首错行', () => {
+    const state = submit(startS2(), '{4,5}', ['U\\(A∪B)=C={4,5}']);
+    expect(state.drafts[0].diagnosis.status).toBe('unknown');
+    expect(state.drafts[0].diagnosis.isCorrect).toBe(true);
+    expect(state.drafts[0].diagnosis.firstWrongStepIndex).toBeNull();
+
+    const parsed = parseTrialCsv(toTrialCsv(record(state, [])));
+    expect(parsed.rows[0].question).toBe('S2');
+    expect(parsed.rows[0].status).toBe('unknown');
+    expect(parsed.rows[0].systemLine).toBe('—');
+    expect(parsed.rows[0].steps).toBe('U\\(A∪B)=C={4,5}');
+  });
+
+  it('S2 辅助计算漏列 5 在 CSV 中指向第 1 行，且不套用交集错因模式', () => {
+    const state = submit(startS2(), '{4,5}', [
+      'U\\(A∩B)={1,3,4}',
+      'A∪B={1,2,3}',
+      'U\\(A∪B)={4,5}',
+    ]);
+    expect(state.drafts[0].diagnosis.status).toBe('process-error');
+    expect(state.drafts[0].diagnosis.firstWrongStepIndex).toBe(0);
+    expect(state.drafts[0].diagnosis.matchedPatternId).toBeNull();
+
+    const records = record(state, []);
+    expect(records[0].submissions[0].matchedPatternId).toBeNull();
+    const parsed = parseTrialCsv(toTrialCsv(records));
+    expect(parsed.rows[0].systemLine).toBe('1');
+    expect(parsed.rows[0].status).toBe('process-error');
+    expect(parsed.rows[0].steps.split('\n')).toEqual([
+      'U\\(A∩B)={1,3,4}',
+      'A∪B={1,2,3}',
+      'U\\(A∪B)={4,5}',
+    ]);
+  });
+
+  it('S2 辅助计算补全后，修改轮次不再保留旧首错行', () => {
+    let state = submit(startS2(), '{4,5}', [
+      'U\\(A∩B)={1,3,4}',
+      'A∪B={1,2,3}',
+      'U\\(A∪B)={4,5}',
+    ]);
+    let records = record(state, []);
+
+    state = practiceReducer(state, { type: 'EDIT_STEP', index: 0, value: 'U\\(A∩B)={1,3,4,5}' });
+    state = practiceReducer(state, { type: 'SUBMIT' });
+    expect(state.drafts[0].diagnosis.status).toBe('correct');
+    records = record(state, records, 2);
+
+    const parsed = parseTrialCsv(toTrialCsv(records));
+    expect(parsed.rows).toHaveLength(2);
+    expect(parsed.rows[0].round).toBe('首次');
+    expect(parsed.rows[0].systemLine).toBe('1');
+    expect(parsed.rows[1].round).toBe('修改1');
+    expect(parsed.rows[1].status).toBe('correct');
+    expect(parsed.rows[1].systemLine).toBe('—');
+  });
+
   it('旧记录已经丢失空行时保持缺失，不推测补造原文', () => {
     const records = record(submit(startTrial(), '2', ['', 'f(-1)=1-2+3=2']), []);
     const legacy = [{

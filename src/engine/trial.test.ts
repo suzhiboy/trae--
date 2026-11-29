@@ -278,6 +278,114 @@ describe('S2：U={1,2,3,4,5}，求 U\\(A∪B)', () => {
     expect(diagnosis.evidence).toContain('已能复算的片段为 {4,5}');
     expect(diagnosis.evidence).toContain('不能据此标为已核验');
   });
+
+  it('最终答案正确但中间写了未定义的 C 时，同时保留答案正确与待核对提示', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['U\\(A∪B)=C={4,5}'],
+    });
+    expect(diagnosis.status).toBe('unknown');
+    expect(diagnosis.isCorrect).toBe(true);
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+    expect(diagnosis.focusStepIndex).toBe(0);
+    expect(diagnosis.stepQuote).toBe('U\\(A∪B)=C={4,5}');
+    expect(diagnosis.reason).toContain('最终答案正确');
+    expect(diagnosis.evidence).toContain('C 没有在题目或草稿中定义');
+    expect(diagnosis.evidence).toContain('整条等式尚未核验');
+    expect(diagnosis.matchedPatternId).toBeNull();
+  });
+
+  it('同样的未定义 C 草稿改为错误答案时，待核对提示仍在且不判对', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{5}',
+      steps: ['U\\(A∪B)=C={4,5}'],
+    });
+    expect(diagnosis.status).toBe('unknown');
+    expect(diagnosis.isCorrect).toBe(false);
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+    expect(diagnosis.focusStepIndex).toBe(0);
+    expect(diagnosis.stepQuote).toBe('U\\(A∪B)=C={4,5}');
+    expect(diagnosis.evidence).toContain('C 没有在题目或草稿中定义');
+  });
+
+  it('同一行拆成成立的多段等式时正常通过', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['U\\(A∪B)=U\\{1,2,3}={4,5}'],
+    });
+    expect(diagnosis.status).toBe('correct');
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+    expect(diagnosis.focusStepIndex).toBeNull();
+  });
+
+  it('辅助计算漏列元素时指向第 1 行，并按实际集合差异生成错因', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['U\\(A∩B)={1,3,4}', 'A∪B={1,2,3}', 'U\\(A∪B)={4,5}'],
+    });
+    expect(diagnosis.status).toBe('process-error');
+    expect(diagnosis.firstWrongStepIndex).toBe(0);
+    expect(diagnosis.focusStepIndex).toBe(0);
+    expect(diagnosis.stepQuote).toBe('U\\(A∩B)={1,3,4}');
+    expect(diagnosis.matchedPatternId).toBeNull();
+    expect(diagnosis.reason).toContain('辅助计算漏列了元素 5');
+    expect(diagnosis.evidence).toContain('第 1 步「U\\(A∩B)={1,3,4}」');
+    expect(diagnosis.evidence).toContain('应为 {1,3,4,5}');
+    expect(diagnosis.evidence).toContain('漏列了元素 5');
+    expect(diagnosis.processNote).toContain('结果正确');
+  });
+
+  it('用 U\\{2} 写辅助计算时，同样识别为漏列而不是取错集合', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['U\\{2}={1,3,4}', 'A∪B={1,2,3}', 'U\\(A∪B)={4,5}'],
+    });
+    expect(diagnosis.status).toBe('process-error');
+    expect(diagnosis.firstWrongStepIndex).toBe(0);
+    expect(diagnosis.matchedPatternId).toBeNull();
+    expect(diagnosis.reason).toContain('辅助计算漏列了元素 5');
+    expect(diagnosis.evidence).toContain('应为 {1,3,4,5}');
+  });
+
+  it('把辅助计算补全后整份作答通过，首错行为空', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['U\\(A∩B)={1,3,4,5}', 'A∪B={1,2,3}', 'U\\(A∪B)={4,5}'],
+    });
+    expect(diagnosis.status).toBe('correct');
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+    expect(diagnosis.focusStepIndex).toBeNull();
+  });
+
+  it('把所求并集补集换成交集补集时，指出具体错误关系', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['U\\(A∪B)=U\\{2}={1,3,4,5}'],
+    });
+    expect(diagnosis.status).toBe('process-error');
+    expect(diagnosis.matchedPatternId).toBe('trial-complement-of-intersection');
+    expect(diagnosis.firstWrongStepIndex).toBe(0);
+    expect(diagnosis.evidence).toContain('换成了交集 A∩B={2} 的补集 {1,3,4,5}');
+  });
+
+  it('漏列元素随实际集合差异生成，不固定为 5', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['U\\(A∩B)={1,3,5}', 'A∪B={1,2,3}', 'U\\(A∪B)={4,5}'],
+    });
+    expect(diagnosis.status).toBe('process-error');
+    expect(diagnosis.firstWrongStepIndex).toBe(0);
+    expect(diagnosis.reason).toContain('辅助计算漏列了元素 4');
+    expect(diagnosis.evidence).toContain('漏列了元素 4');
+  });
 });
 
 describe('试用专用题的陌生错答', () => {

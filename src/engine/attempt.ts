@@ -193,21 +193,37 @@ function setStepValueDiagnosis(
   issue: SetStepIssue,
   status: 'process-error' | 'unknown',
 ): AttemptDiagnosis {
+  const auxiliary = issue.kind === 'auxiliary-missing';
+  const missingText = issue.missing.length > 0
+    ? `漏列了元素 ${issue.missing.join('、')}`
+    : '的集合结果不成立';
+  const reason = auxiliary
+    ? status === 'process-error'
+      ? `结果正确，但辅助计算${missingText}`
+      : `辅助计算${missingText}`
+    : status === 'process-error'
+      ? '结果正确，但这一步的集合结果不成立'
+      : '这一步的集合结果与已知条件不一致';
+
   return {
     isCorrect: false,
     status,
     source: 'rules',
-    reason: status === 'process-error'
-      ? '结果正确，但这一步的集合结果不成立'
-      : '这一步的集合结果与已知条件不一致',
+    reason,
     evidence: `第 ${issue.index + 1} 步「${issue.quote}」不成立。${issue.detail}`,
     weakNodeIds: [],
     learningPathIds: [],
-    steps: [
-      '对照题干给出的全集和集合，重新计算这一步。',
-      '把这一步写成“左边=右边”的集合等式，再提交一次。',
-      '如果无法确定该用交集还是并集，先回答下面的追问。',
-    ],
+    steps: auxiliary
+      ? [
+          `把第 ${issue.index + 1} 步的辅助结果补成 ${issue.expected}。`,
+          '先写出 A∩B 的全部元素，再逐个从 U 中删除，核对漏掉的元素。',
+          '保留后面正确的 U\\(A∪B) 结果，同时把这一行辅助计算写完整。',
+        ]
+      : [
+          '对照题干给出的全集和集合，重新计算这一步。',
+          '把这一步写成“左边=右边”的集合等式，再提交一次。',
+          '如果无法确定该用交集还是并集，先回答下面的追问。',
+        ],
     confidence: 'medium',
     firstWrongStepIndex: issue.index,
     focusStepIndex: issue.index,
@@ -215,7 +231,9 @@ function setStepValueDiagnosis(
     matchedPatternId: null,
     correctedStep: null,
     alternativePatternIds: [],
-    probe: `这一步应得到 ${issue.expected}；你算出 ${issue.actual} 时用了哪一步运算？`,
+    probe: auxiliary
+      ? `这一行应得到 ${issue.expected}；你从 U 中删去交集后，漏掉了哪个元素？`
+      : `这一步应得到 ${issue.expected}；你算出 ${issue.actual} 时用了哪一步运算？`,
     processNote: status === 'process-error' ? '结果正确，但这一步需要检查。' : null,
   };
 }
@@ -225,23 +243,37 @@ function setStepCheckDiagnosis(
   index: number,
   kind: 'complement' | 'partial',
   verifiedParts: string[],
+  undefinedSymbols: string[],
+  finalAnswerCorrect: boolean,
 ): AttemptDiagnosis {
   const partsText = verifiedParts.length
     ? `已能复算的片段为 ${verifiedParts.join('、')}；`
     : '暂时没有可复算的完整片段；';
   const complement = kind === 'complement';
+  const symbols = [...new Set(undefinedSymbols.map((symbol) => symbol.toUpperCase()))];
+  const symbolText = symbols.join('、');
 
-  return {
-    isCorrect: false,
-    status: 'unknown',
-    source: 'rules',
-    reason: complement ? '这一步已经尝试补集，但暂时无法复算' : '这一行有一部分暂时无法复算',
-    evidence: complement
+  const reason = symbols.length
+    ? finalAnswerCorrect
+      ? `最终答案正确，但第 ${index + 1} 步中的 ${symbolText} 未定义，整条等式尚未核验`
+      : `${symbolText} 未在题目或草稿中定义，这一步尚未核验`
+    : finalAnswerCorrect
+      ? '最终答案正确，但这一步尚未核验'
+      : complement ? '这一步已经尝试补集，但暂时无法复算' : '这一行有一部分暂时无法复算';
+
+  const evidence = symbols.length
+    ? `第 ${index + 1} 步「${quote}」中的 ${symbolText} 没有在题目或草稿中定义，整条等式尚未核验。${partsText}不能据此确认这一步对错，也不能把它标成已确认的首错行。`
+    : complement
       ? `第 ${index + 1} 步「${quote}」包含补集运算，但当前写法无法解析成完整的集合等式。${partsText}剩余部分不能据此标为已核验，请核对是否从 U 中删去了 A∪B 的全部元素。`
-      : `第 ${index + 1} 步「${quote}」超出本地集合解析能力。${partsText}剩余部分不能据此标为已核验，请补成完整的集合等式。`,
-    weakNodeIds: [],
-    learningPathIds: [],
-    steps: complement
+      : `第 ${index + 1} 步「${quote}」超出本地集合解析能力。${partsText}剩余部分不能据此标为已核验，请补成完整的集合等式。`;
+
+  const steps = symbols.length
+    ? [
+        `先说明 ${symbolText} 表示哪个集合，或把它展开成题目中的集合运算。`,
+        '保留原句，不把这一行当作已确认的错行。',
+        `如果 ${symbolText} 是辅助结果，请补写“${symbolText}={…}”后再提交。`,
+      ]
+    : complement
       ? [
           '把这一步写成“U\\(A∪B)={…}”的形式。',
           '先列出 A∪B 的全部元素，再逐个从 U 中删除。',
@@ -251,7 +283,17 @@ function setStepCheckDiagnosis(
           '保留原句，不要把它改写成系统猜测的结论。',
           '把这一行拆成每一段都能独立复算的集合等式。',
           '如果使用了补集，请写出 U 中删去了哪些元素。',
-        ],
+        ];
+
+  return {
+    isCorrect: finalAnswerCorrect,
+    status: 'unknown',
+    source: 'rules',
+    reason,
+    evidence,
+    weakNodeIds: [],
+    learningPathIds: [],
+    steps,
     confidence: 'low',
     firstWrongStepIndex: null,
     focusStepIndex: index,
@@ -259,10 +301,12 @@ function setStepCheckDiagnosis(
     matchedPatternId: null,
     correctedStep: null,
     alternativePatternIds: [],
-    probe: complement
-      ? '你能写出 U 中删去 A∪B 后剩下的全部元素吗？'
-      : '你能把这一步改写成每一段都是“左边=右边”的集合等式吗？',
-    processNote: null,
+    probe: symbols.length
+      ? `${symbolText} 在题目或你的草稿中有定义吗？它表示哪个集合？`
+      : complement
+        ? '你能写出 U 中删去 A∪B 后剩下的全部元素吗？'
+        : '你能把这一步改写成每一段都是“左边=右边”的集合等式吗？',
+    processNote: finalAnswerCorrect ? '最终答案正确；这一行还没有完成核验。' : null,
   };
 }
 
@@ -320,13 +364,16 @@ export function diagnoseAttempt({
       return setStepValueDiagnosis(analysis.issue, finalAnswerIsCorrect ? 'process-error' : 'unknown');
     }
 
-    // 学生已经尝试补集但写法无法复算：指向这一步，不回头把正确的并集行当成漏步。
-    if (analysis.checkStep && !finalAnswerIsCorrect) {
+    // 有无法复算的行时始终保留待核对提示：最终答案正确也要说明整条等式尚未核验，
+    // 但没有证据证明这一行错，firstWrongStepIndex 保持 null。
+    if (analysis.checkStep) {
       return setStepCheckDiagnosis(
         analysis.checkStep.quote,
         analysis.checkStep.index,
         analysis.checkStep.kind,
         analysis.checkStep.verifiedParts,
+        analysis.checkStep.undefinedSymbols,
+        finalAnswerIsCorrect,
       );
     }
 

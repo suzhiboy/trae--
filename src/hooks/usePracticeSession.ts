@@ -280,7 +280,9 @@ export function practiceReducer(
           : diagnosis.status === 'process-error'
             ? '最终答案正确，但解题过程有误。'
             : diagnosis.status === 'unknown'
-              ? '证据不足，暂时无法准确判断错因。'
+              ? diagnosis.isCorrect
+                ? '最终答案正确，但仍有步骤尚未核验。'
+                : '证据不足，暂时无法准确判断错因。'
               : '已生成错因诊断，请查看证据与改正建议。',
       };
     }
