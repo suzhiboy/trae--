@@ -1084,6 +1084,32 @@ describe('核验层：完整函数表达式与等式两侧', () => {
     });
   });
 
+  it('最终答案正确但函数步骤不成立时，诊断仍指出过程错误', () => {
+    const result = buildAiDiagnosis(
+      {
+        question: '已知 f(x)=x，求 2f(3)',
+        finalAnswer: '6',
+        steps: ['2f(3)=3'],
+      },
+      aiResult({
+        correctAnswer: '6',
+        standardSteps: ['2f(3)=6'],
+        firstWrongStepIndex: 1,
+        stepQuote: '2f(3)=3',
+      }),
+    );
+
+    expect(result.status).toBe('process-error');
+    expect(result.verification.claims).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'student-step',
+        status: 'verified',
+        expression: '2f(3)=3',
+        detail: expect.stringContaining('两者不相等'),
+      }),
+    ]));
+  });
+
   it('上层诊断不把 2f(3)=6 判成错误步骤', () => {
     const result = buildAiDiagnosis(
       {

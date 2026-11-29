@@ -75,7 +75,10 @@ describe('F1 的反馈不提前展示 F2 原题', () => {
       (item) => item.id === 'negative-linear-term-sign',
     )!;
     const feedback = [
+      diagnosis.reason,
+      diagnosis.evidence,
       diagnosis.probe ?? '',
+      diagnosis.correctedStep ?? '',
       ...diagnosis.steps,
       pattern.variant.stem,
       ...pattern.variant.options.flatMap((option) => [option.text, option.explanation]),
