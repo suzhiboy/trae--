@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
@@ -104,13 +103,18 @@ export function parseTrialCsv(text) {
     const index = map[key];
     return index === undefined ? '' : (cells[index] ?? '').trim();
   };
+  // 步骤按原样读取：保留行序和空行，才能和页面及「系统首错行」使用同一套行号。
+  const rawCell = (cells, key) => {
+    const index = map[key];
+    return index === undefined ? '' : (cells[index] ?? '').replace(/\r\n/g, '\n');
+  };
   const rows = table.slice(1).map((cells, index) => ({
     line: index + 2,
     answerId: cell(cells, 'answerId'),
     student: cell(cells, 'student'),
     question: cell(cells, 'question'),
     finalAnswer: cell(cells, 'finalAnswer'),
-    steps: cell(cells, 'steps'),
+    steps: rawCell(cells, 'steps'),
     status: cell(cells, 'status'),
     systemLine: cell(cells, 'systemLine'),
     teacherLine: cell(cells, 'teacherLine'),

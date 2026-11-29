@@ -81,7 +81,8 @@ function snapshotFromDiagnosis(
   return {
     at,
     finalAnswer,
-    steps: steps.filter((step) => step.trim() !== ''),
+    // 保留原始行序与空行：CSV 的行号必须和页面、firstWrongStepIndex 使用同一套编号。
+    steps: [...steps],
     status: diagnosis.status,
     firstWrongStepIndex: diagnosis.firstWrongStepIndex,
     matchedPatternId: diagnosis.matchedPatternId,
