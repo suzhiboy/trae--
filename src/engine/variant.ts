@@ -109,11 +109,14 @@ export function judgeVariantAnswer(
   answer: string,
 ): { correct: true } | { correct: false } {
   const trimmed = answer.trim();
+  // 等号与函数调用的检测共用同一次归一化结果：全角“＝”“（）”先转成半角，
+  // 避免“g(3)＝6”绕过下面的守卫再被标签解析判对。展示仍使用学生原始输入。
+  const normalized = normalizeAnswer(trimmed);
   const check = checkQuestionAnswer(variant.stem, [], trimmed);
   if (check.status === 'verified') return { correct: true };
   if (check.status === 'conflict') return { correct: false };
   // 含函数调用的等式无法完整复算时，不能退回字符串/标签等价把左侧丢掉。
-  if (trimmed.includes('=') && /[a-z]\s*\(/.test(normalizeAnswer(trimmed))) {
+  if (normalized.includes('=') && /[a-z]\s*\(/.test(normalized)) {
     return { correct: false };
   }
   return answersEquivalent(trimmed, variant.answer) ? { correct: true } : { correct: false };

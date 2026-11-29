@@ -1394,6 +1394,36 @@ describe('核验层：最终答案的等式', () => {
     expect(checkQuestionAnswer(question, [], 'f(2)=6')).toMatchObject({ status: 'conflict', expected: '6' });
   });
 
+  it.each([
+    ['g(3)=6', 'unverified', false],
+    ['g(3)＝6', 'unverified', false],
+    ['g（3）＝6', 'unverified', false],
+    ['f(1/0)=6', 'unverified', false],
+    ['f（1/0）＝6', 'unverified', false],
+    ['2f(3)=6', 'verified', true],
+    ['2f（3）＝6', 'verified', true],
+    ['f(2)=6', 'conflict', false],
+    ['f（2）＝6', 'conflict', false],
+    ['6', 'verified', true],
+    ['2×3=6', 'verified', true],
+  ])('变式判分对全角与半角写法给出一致结果：%s', (answer, checkStatus, expected) => {
+    expect(checkQuestionAnswer(question, [], answer).status).toBe(checkStatus);
+    expect(judgeVariantAnswer({ stem: question, answer: '6' }, answer).correct).toBe(expected);
+  });
+
+  it.each(['g(3)=6', 'g(3)＝6', 'g（3）＝6', 'f(1/0)=6', 'f（1/0）＝6'])(
+    '未定义或无法复算的函数等式 %s 不能作为已核验变式',
+    (answer) => {
+      expect('verification' in verifyVariantCandidate({ stem: question, answer })).toBe(false);
+    },
+  );
+
+  it.each(['2f(3)=6', '2f（3）＝6'])('成立的函数等式 %s 可以作为已核验变式', (answer) => {
+    expect(verifyVariantCandidate({ stem: question, answer })).toMatchObject({
+      verification: { status: 'verified', expected: '6' },
+    });
+  });
+
   it('parseNumericAnswer 保留答案标签与变量赋值，不取错误等式右侧', () => {
     expect(parseNumericAnswer('f(-1)=6')).toBe(6);
     expect(parseNumericAnswer('a5=11')).toBe(11);
