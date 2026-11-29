@@ -36,7 +36,10 @@ export function trialRenderMode(
   state: Pick<TrialSessionLike, 'groupId' | 'phase'>,
 ): TrialRenderMode {
   if (!isTrialSession(state)) return 'normal';
-  return trialEntry ? 'trial' : 'handoff';
+  if (trialEntry) return 'trial';
+  // 已完成的试用留在报告页；普通首页恢复普通题组，不再拦截正常练习。
+  if (state.phase === 'summary') return 'normal';
+  return 'handoff';
 }
 
 /** 只有已诊断的试用作答才写入记录；保留学生输入的原始行序（含空行）。 */

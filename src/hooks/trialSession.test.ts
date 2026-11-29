@@ -100,6 +100,42 @@ describe('试用会话的模式判断', () => {
     expect(csv.match(/,首次\r\n/g)).toHaveLength(2);
   });
 
+  it('已完成试用在普通首页恢复普通题组，旧存储可继续读取', () => {
+    const group = getPracticeGroup('trial')!;
+    let state = startSession(group.id, group.questionIds, 'trial-completed-session');
+    state = submit(state, '6', ['f(-1)=1+2+3=6']);
+    const first = trialSubmissionCandidate(state, 'S01');
+    expect(first).not.toBeNull();
+    const records = recordTrialSubmission([], first!).records;
+    expect(records).toHaveLength(1);
+
+    state = practiceReducer(state, { type: 'NEXT' });
+    state = practiceReducer(state, { type: 'SKIP' });
+    state = practiceReducer(state, { type: 'SKIP' });
+    state = practiceReducer(state, { type: 'SKIP' });
+    expect(state.phase).toBe('summary');
+
+    const restored = parseActiveSession(JSON.stringify(state));
+    expect(restored).not.toBeNull();
+    expect(restored?.phase).toBe('summary');
+    expect(isTrialSession(restored!)).toBe(true);
+    expect(trialRenderMode(false, restored!)).toBe('normal');
+    expect(trialRenderMode(true, restored!)).toBe('trial');
+
+    const normal = practiceReducer(restored!, {
+      type: 'START_GROUP',
+      groupId: 'function',
+      questionIds: ['function-negative-input'],
+      sessionId: 'normal-after-trial',
+    });
+    expect(normal.groupId).toBe('function');
+    expect(normal.phase).toBe('answering');
+
+    const answered = submit(normal, '6', ['f(-1)=1+2+3=6']);
+    expect(trialSubmissionCandidate(answered, 'S01')).toBeNull();
+    expect(records).toHaveLength(1);
+  });
+
   it('普通练习刷新后仍按原题组恢复，且不属于试用会话', () => {
     const group = getPracticeGroup('function')!;
     let state = startSession(group.id, group.questionIds, 'normal-session');

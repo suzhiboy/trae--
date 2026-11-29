@@ -54,6 +54,7 @@ export default function PracticeSection() {
   const renderMode = trialRenderMode(trialMode, state);
   const trialSessionActive = renderMode === 'trial' && state.phase !== 'summary';
   const trialHandoff = renderMode === 'handoff';
+  const completedTrial = !trialMode && isTrialSession(state) && state.phase === 'summary';
   const foreignSession = trialMode
     && state.phase !== 'idle'
     && state.phase !== 'summary'
@@ -189,22 +190,35 @@ export default function PracticeSection() {
         <div className="practice-handoff" data-testid="trial-handoff">
           <span>TRIAL SESSION / RETURN TO ENTRY</span>
           <div>
-            <h3>{state.phase === 'summary' ? '上一次试用已经完成。' : '这次练习属于试用模式。'}</h3>
+            <h3>这次练习属于试用模式。</h3>
             <p>
               当前是普通首页，不会继续写入试用记录。已记录 {trialSummary.answers} 份作答，仍保存在本机
               {trialStudent ? `；学生编号 ${trialStudent}` : ''}。
-              {state.phase === 'summary'
-                ? '回到试用入口可以查看报告并导出 CSV。'
-                : `回到试用入口后可从第 ${state.currentIndex + 1} / ${state.questionIds.length} 题继续。`}
+              回到试用入口后可从第 {state.currentIndex + 1} / {state.questionIds.length} 题继续。
             </p>
           </div>
           <a className="solid-button" href="?trial=1" data-testid="trial-handoff-link">回到试用入口</a>
         </div>
       )}
 
+      {completedTrial && (
+        <div className="practice-handoff practice-handoff--done" data-testid="trial-completed">
+          <span>TRIAL COMPLETE / PAST RECORDS KEPT</span>
+          <div>
+            <h3>试用已完成，普通练习已恢复。</h3>
+            <p>
+              上次试用的 {trialSummary.answers} 份记录仍保存在本机
+              {trialStudent ? `；学生编号 ${trialStudent}` : ''}。
+              可以继续选择普通题组，或回到试用入口查看报告并导出 CSV。
+            </p>
+          </div>
+          <a className="solid-button" href="?trial=1" data-testid="trial-completed-link">回到试用入口</a>
+        </div>
+      )}
+
       {!trialMode && !trialHandoff && <GroupPicker activeGroupId={state.groupId} onSelect={selectGroup} />}
 
-      {state.phase === 'idle' && !trialMode && (
+      {(state.phase === 'idle' || completedTrial) && !trialMode && (
         <div className="practice-idle">
           <span>READY / 0001</span>
           <h3>从一道题开始，<br />找到真正需要复习的地方。</h3>
@@ -269,7 +283,7 @@ export default function PracticeSection() {
         </div>
       )}
 
-      {state.phase === 'summary' && state.report && !trialHandoff && (
+      {state.phase === 'summary' && state.report && !trialHandoff && !completedTrial && (
         <SessionSummary
           report={state.report}
           groupTitle={groupTitle}
