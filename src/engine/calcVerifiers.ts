@@ -107,12 +107,24 @@ export function parseNumericAnswer(answer: string): number | null {
   const direct = evaluateExpression(normalized);
   if (direct !== null) return direct;
 
-  const afterEquals = normalized.split('=').pop();
-  if (!afterEquals) return null;
-  const evaluated = evaluateExpression(afterEquals);
-  if (evaluated !== null) return evaluated;
-  const value = Number(afterEquals);
-  return Number.isFinite(value) ? value : null;
+  // 项目已有的答案标签：函数值标签 f(-1)=6（实参必须是数值算式）。
+  const functionLabel = /^[a-z]\s*\(([0-9.+\-*/^()π]*)\)\s*=\s*(.+)$/.exec(normalized);
+  if (functionLabel) {
+    const labelValue = evaluateExpression(functionLabel[2]);
+    if (labelValue !== null) return labelValue;
+  }
+
+  // 项目已有的答案声明：x=2、a5=11、s5=40、a_n=5。
+  const variableLabel = /^[a-z][a-z0-9_{}]*\s*=\s*(.+)$/.exec(normalized);
+  if (variableLabel) {
+    const labelValue = evaluateExpression(variableLabel[1]);
+    if (labelValue !== null) return labelValue;
+  }
+
+  // 其他含等号的形式必须整条等式成立；不能只取最后一个等号右侧。
+  const chain = analyzeEquationChain(normalized);
+  if (chain.status === 'consistent' && chain.recomputed !== null) return chain.recomputed;
+  return null;
 }
 
 /** 逐段复算 a=b=c 型等式链。 */
@@ -186,16 +198,6 @@ function parseFunctionModel(question: string): FunctionModel | null {
     variable: match[2].toLowerCase(),
     body,
   };
-}
-
-function parseFunctionCall(text: string, name: string): { argument: number; rest: string } | null {
-  const normalized = normalizeMathText(text);
-  const pattern = new RegExp(`${name}\\s*\\(\\s*(-?\\d+(?:\\.\\d+)?)\\s*\\)`);
-  const match = pattern.exec(normalized);
-  if (!match) return null;
-  const argument = Number(match[1]);
-  if (!Number.isFinite(argument)) return null;
-  return { argument, rest: normalized.slice(match.index + match[0].length) };
 }
 
 function evaluateFunctionAt(model: FunctionModel, argument: number): number | null {
@@ -335,20 +337,25 @@ function evaluateFunctionExpression(model: FunctionModel, expression: string): n
   return value;
 }
 
-function firstValueAfterCall(rest: string): number | null {
-  const body = rest.replace(/^=/, '');
-  if (!body) return null;
-  for (const segment of body.split('=').filter(Boolean)) {
-    const value = evaluateExpression(segment);
-    if (value !== null) return value;
-  }
-  return null;
-}
-
 interface FunctionStepCheck {
   expectedValue: number;
   studentValue: number | null;
   detail: string;
+}
+
+/**
+ * 完整解析一行函数等式：每一段都必须能由题干函数求值器完整计算。
+ * 2f(3)=6、f(3)+1=4、f(3)=3 都按整行复算，不能只取 f(3) 的值去比右侧。
+ */
+function evaluateFunctionEqualityLine(
+  model: FunctionModel,
+  quote: string,
+): { segments: string[]; values: number[] } | null {
+  const segments = normalizeMathText(quote).split('=');
+  if (segments.length < 2 || segments.some((segment) => !segment)) return null;
+  const values = segments.map((segment) => evaluateFunctionExpression(model, segment));
+  if (values.some((value) => value === null)) return null;
+  return { segments, values: values as number[] };
 }
 
 function checkFunctionStep(question: string, quote: string): FunctionStepCheck | null {
@@ -358,34 +365,27 @@ function checkFunctionStep(question: string, quote: string): FunctionStepCheck |
   const calls = normalizedQuote.match(new RegExp(`(?<![a-z])${model.name}\\s*\\(`, 'g')) ?? [];
   // 一行里出现多个函数调用（如 f(1)+f(2)）时，不能用第一次调用的值代表整行。
   if (calls.length !== 1) return null;
-  const call = parseFunctionCall(normalizedQuote, model.name);
-  if (!call) return null;
-  const expected = evaluateFunctionAt(model, call.argument);
-  if (expected === null) return null;
 
-  // 先看整条等式链：避免“第一段算对了、最后一段写错”被当成正确步骤。
-  const chain = analyzeEquationChain(quote);
-  let studentValue = firstValueAfterCall(call.rest);
-  if (chain.status === 'inconsistent' && chain.wrongSegmentIndex !== null) {
-    studentValue = chain.values[chain.wrongSegmentIndex];
-  } else if (chain.status === 'consistent') {
-    studentValue = chain.recomputed;
-  }
+  const line = evaluateFunctionEqualityLine(model, quote);
+  if (!line) return null;
+  const expected = line.values[0];
+  const wrongIndex = line.values.findIndex((value) => !isClose(value, expected));
+  const studentValue = wrongIndex === -1 ? line.values[line.values.length - 1] : line.values[wrongIndex];
+  const left = line.segments[0];
+  const right = line.segments[line.segments.length - 1];
 
-  if (studentValue === null) {
+  if (wrongIndex === -1) {
     return {
       expectedValue: expected,
-      studentValue: null,
-      detail: `把 ${model.name}(${formatNumber(call.argument)}) 代入 ${model.name}(${model.variable})=${model.body}，复算应为 ${formatNumber(expected)}。`,
+      studentValue,
+      detail: `把 ${left} 代入 ${model.name}(${model.variable})=${model.body} 并完整复算，得到 ${formatNumber(expected)}，与这一行的 ${right} 一致。`,
     };
   }
 
   return {
     expectedValue: expected,
     studentValue,
-    detail: isClose(studentValue, expected)
-      ? `把 ${model.name}(${formatNumber(call.argument)}) 代入 ${model.name}(${model.variable})=${model.body}，复算得到 ${formatNumber(expected)}，与这一步一致。`
-      : `把 ${model.name}(${formatNumber(call.argument)}) 代入 ${model.name}(${model.variable})=${model.body}，复算应为 ${formatNumber(expected)}；这一步得到 ${formatNumber(studentValue)}。`,
+    detail: `把 ${left} 代入 ${model.name}(${model.variable})=${model.body} 并完整复算，得到 ${formatNumber(expected)}；这一行第 ${wrongIndex + 1} 段 ${line.segments[wrongIndex]} 算得 ${formatNumber(studentValue)}，两者不相等。`,
   };
 }
 
@@ -415,9 +415,28 @@ function checkFunctionAnswer(question: string, _steps: string[], answer: string)
   }
 
   const expectedText = formatNumber(expected);
-  // 答案可以是一个数，也可以是同一个函数的表达式（如 2f(3)），两者用同一套求值规则。
-  const claimed = parseNumericAnswer(answer)
-    ?? evaluateFunctionExpression(model, normalizeMathText(answer));
+  // 答案可以是一个数、同一个函数的表达式（如 2f(3)），或一条完整等式（如 2f(3)=6）。
+  // 含等号时必须两侧都用题干函数复算，不能只取最后一个等号右侧。
+  const equation = normalizeMathText(answer).includes('=')
+    ? evaluateFunctionEqualityLine(model, answer)
+    : null;
+  let claimed: number | null;
+  if (equation) {
+    const first = equation.values[0];
+    const wrongIndex = equation.values.findIndex((value) => !isClose(value, first));
+    if (wrongIndex !== -1) {
+      return {
+        status: 'conflict',
+        expected: expectedText,
+        detail: `答案「${answer}」是一个不成立的等式：第 ${wrongIndex + 1} 段 ${equation.segments[wrongIndex]} 算得 ${formatNumber(equation.values[wrongIndex])}，与前面的 ${formatNumber(first)} 不相等。`,
+        kind: 'function',
+      };
+    }
+    claimed = first;
+  } else {
+    claimed = parseNumericAnswer(answer)
+      ?? evaluateFunctionExpression(model, normalizeMathText(answer));
+  }
   const status = compareAnswerValue(answer, expected, claimed);
   if (status === 'unverified') return unparsableValue(answer, expectedText, 'function');
 
@@ -1103,13 +1122,26 @@ function parseSetElements(body: string): SetValue {
 
 function parseSetLiteral(raw: string): SetValue | null {
   const text = normalizeAnswer(raw);
+  if (!text) return null;
   const labeled = text.includes('=') ? text.slice(text.lastIndexOf('=') + 1) : text;
-  // 花括号必须包住整个答案；花括号外还有别的字符时，说明答案没有被完整解析。
-  if ((labeled.includes('{') || labeled.includes('}')) && !/^\{[^{}]*\}$/.test(labeled)) return null;
-  const match = /\{([^{}]*)\}/.exec(labeled);
-  const body = match ? match[1] : labeled;
-  if (!body || /[=∪∩\\∁]/.test(body)) return null;
-  const values = parseSetElements(body);
+  if (!labeled) return null;
+
+  // ∅、空集与 {} 都是空集；空字符串在上面已经作为“没有提交”返回 null。
+  if (labeled === '∅' || labeled === '空集') return new Set();
+
+  const braced = /^\{([^{}]*)\}$/.exec(labeled);
+  if (braced) {
+    const body = braced[1].trim();
+    if (!body) return new Set();
+    if (/[=∪∩\\∁{}]/.test(body)) return null;
+    const values = parseSetElements(body);
+    return values.size > 0 ? values : null;
+  }
+
+  // 花括号外还有别的字符时，说明答案没有被完整解析。
+  if (labeled.includes('{') || labeled.includes('}')) return null;
+  if (/[=∪∩\\∁]/.test(labeled)) return null;
+  const values = parseSetElements(labeled);
   return values.size > 0 ? values : null;
 }
 
@@ -1125,14 +1157,31 @@ function parseSetContext(question: string): SetContext | null {
   return { sets, universe: sets.get('U') ?? null };
 }
 
-function requestedSetExpression(question: string): string | null {
+interface SetRequest {
+  expression: string;
+  cardinality: boolean;
+}
+
+/** 识别集合题所求；后续问法不在白名单内时返回 null，不能只凭前缀给出结论。 */
+function requestedSetExpression(question: string): SetRequest | null {
   const text = normalizeMathText(question);
   const complement = /([a-z{}∪∩()\\]+?)在u中的补集/.exec(text);
-  if (complement) return `u\\(${complement[1]})`;
+  if (complement) return { expression: `u\\(${complement[1]})`, cardinality: false };
   const shortComplement = /([a-z{}∪∩()\\]+?)的补集/.exec(text);
-  if (shortComplement) return `u\\(${shortComplement[1]})`;
+  if (shortComplement) return { expression: `u\\(${shortComplement[1]})`, cardinality: false };
+
   const requested = /(?:求|计算|则)([a-z{}∪∩()\\]+)/.exec(text);
-  return requested ? requested[1] : null;
+  if (!requested || requested.index === undefined) return null;
+  const suffix = text
+    .slice(requested.index + requested[0].length)
+    .replace(/[。；;？?！!、]+$/, '');
+  if (/^(?:的值|等于多少|是多少|为多少|是什么|是哪一个?)?$/.test(suffix)) {
+    return { expression: requested[1], cardinality: false };
+  }
+  if (/^(?:中|里)?的?(?:元素(?:的)?(?:个数|数量|总数)(?:是多少|为多少)?|有几个元素|基数)$/.test(suffix)) {
+    return { expression: requested[1], cardinality: true };
+  }
+  return null;
 }
 
 class SetExpressionParser {
@@ -1237,10 +1286,33 @@ function compareSets(left: SetValue, right: SetValue): boolean {
 function checkSetAnswer(question: string, answer: string): AnswerCheck | null {
   const context = parseSetContext(question);
   if (!context) return null;
-  const expression = requestedSetExpression(question);
-  if (!expression) return null;
-  const expected = evaluateSetExpression(context, expression);
+  const request = requestedSetExpression(question);
+  if (!request) return null;
+  const expected = evaluateSetExpression(context, request.expression);
   if (!expected) return null;
+
+  if (request.cardinality) {
+    const expectedText = String(expected.size);
+    const claimed = parseNumericAnswer(answer);
+    if (claimed === null) {
+      return {
+        status: 'unverified',
+        expected: expectedText,
+        detail: `题目要求 ${request.expression} 的元素个数，本地复算为 ${expectedText}；答案「${answer}」不是可比较的数值，保留为未核验。`,
+        kind: 'set',
+      };
+    }
+    const consistent = isClose(claimed, expected.size);
+    return {
+      status: consistent ? 'verified' : 'conflict',
+      expected: expectedText,
+      detail: consistent
+        ? `本地复算 ${request.expression} 有 ${expectedText} 个元素，与答案一致。`
+        : `本地复算 ${request.expression} 有 ${expectedText} 个元素，与答案「${answer}」不一致。`,
+      kind: 'set',
+    };
+  }
+
   const claimed = parseSetLiteral(answer);
   if (!claimed) return null;
 
@@ -1250,8 +1322,8 @@ function checkSetAnswer(question: string, answer: string): AnswerCheck | null {
     status: consistent ? 'verified' : 'conflict',
     expected: expectedText,
     detail: consistent
-      ? `按题干集合定义复算 ${expression} = ${expectedText}，与答案一致。`
-      : `按题干集合定义复算 ${expression} = ${expectedText}，与答案「${answer}」不一致。`,
+      ? `按题干集合定义复算 ${request.expression} = ${expectedText}，与答案一致。`
+      : `按题干集合定义复算 ${request.expression} = ${expectedText}，与答案「${answer}」不一致。`,
     kind: 'set',
   };
 }

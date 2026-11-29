@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { knowledgeNodes } from '../data/knowledge';
 import type { FreeformAiResult } from '../types';
-import { checkQuestionAnswer, checkStudentStep } from './calcVerifiers';
+import { checkQuestionAnswer, checkStudentStep, parseNumericAnswer } from './calcVerifiers';
 import { buildRuleResult, matchBuiltinQuestion, ruleVariant } from './freeform';
 import { parseFreeformAiResult } from './freeformSchema';
+import { judgeVariantAnswer, verifyVariantCandidate } from './variant';
 import { answersEquivalent, buildAiDiagnosis } from './verify';
 
 const allowedNodeIds = new Set(knowledgeNodes.map((node) => node.id));
@@ -1053,5 +1054,234 @@ describe('第三轮共用路径：作答判分与核验器口径一致', () => {
     expect(checkQuestionAnswer(question, [], '{1,2,3,4}。')).toMatchObject({ status: 'verified' });
     expect(checkQuestionAnswer(question, [], '{1,2,3,4}0')).not.toMatchObject({ status: 'verified' });
     expect(checkQuestionAnswer(question, [], '{1,2,3}或{4}')).not.toMatchObject({ status: 'verified' });
+  });
+});
+
+describe('核验层：完整函数表达式与等式两侧', () => {
+  const question = '已知 f(x)=x';
+
+  it.each([
+    ['2f(3)=6', 'consistent'],
+    ['2f(3)=3', 'inconsistent'],
+    ['f(3)+1=4', 'consistent'],
+    ['f(3)=3', 'consistent'],
+  ])('学生步骤 %s 为 %s', (quote, status) => {
+    expect(checkStudentStep(question, quote).status).toBe(status);
+  });
+
+  it('某一侧只能解析一部分时返回未识别，不截取函数值', () => {
+    expect(checkStudentStep('已知 f(x)=x，求 2f(3)', '2f(3)+√2=6').status).toBe('unrecognized');
+  });
+
+  it('最终答案写成完整函数等式时也按整条等式复算', () => {
+    expect(checkQuestionAnswer('已知 f(x)=x，求 2f(3)', [], '2f(3)=6')).toMatchObject({
+      status: 'verified',
+      expected: '6',
+    });
+    expect(checkQuestionAnswer('已知 f(x)=x，求 2f(3)', [], '2f(3)=3')).toMatchObject({
+      status: 'conflict',
+      expected: '6',
+    });
+  });
+
+  it('上层诊断不把 2f(3)=6 判成错误步骤', () => {
+    const result = buildAiDiagnosis(
+      {
+        question: '已知 f(x)=x，求 2f(3)',
+        finalAnswer: '6',
+        steps: ['2f(3)=6'],
+      },
+      aiResult({
+        correctAnswer: '6',
+        standardSteps: ['2f(3)=6'],
+        firstWrongStepIndex: 1,
+        stepQuote: '2f(3)=6',
+      }),
+    );
+
+    expect(result.correctAnswer).toBe('6');
+    expect(result.verification.conclusion).toBe('conflict');
+    expect(result.verification.claims).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'student-step',
+        status: 'conflict',
+        expression: '2f(3)=6',
+      }),
+    ]));
+  });
+});
+
+describe('核验层：集合元素个数与后续问法', () => {
+  const countQuestion = '设 A={1,2}，B={2,3}，求 A∩B 的元素个数';
+
+  it('元素个数 1 正确、2 错误', () => {
+    expect(checkQuestionAnswer(countQuestion, [], '1')).toMatchObject({ status: 'verified', expected: '1' });
+    expect(checkQuestionAnswer(countQuestion, [], '2')).toMatchObject({ status: 'conflict', expected: '1' });
+  });
+
+  it('不把交集 {2} 当作元素个数的标准答案', () => {
+    expect(checkQuestionAnswer(countQuestion, [], '{2}')).toMatchObject({ status: 'unverified', expected: '1' });
+  });
+
+  it('同样的集合只问 A∩B 时，{2} 仍应通过', () => {
+    expect(checkQuestionAnswer('设 A={1,2}，B={2,3}，求 A∩B', [], '{2}')).toMatchObject({
+      status: 'verified',
+      expected: '{2}',
+    });
+  });
+
+  it.each([
+    '设 A={1,2}，B={2,3}，求 A∩B 的子集个数',
+    '设 A={1,2}，B={2,3}，求 A∩B 的元素之和',
+  ])('未支持的后续问法不凭前缀判定：%s', (question) => {
+    expect(checkQuestionAnswer(question, [], '{2}')).toMatchObject({ status: 'unverified' });
+    expect(checkQuestionAnswer(question, [], '2')).toMatchObject({ status: 'unverified' });
+  });
+
+  it('上层诊断保留模型给出的元素个数答案 1', () => {
+    const result = buildAiDiagnosis(
+      {
+        question: countQuestion,
+        finalAnswer: '1',
+        steps: ['A∩B={2}'],
+      },
+      aiResult({
+        correctAnswer: '1',
+        standardSteps: [],
+        firstWrongStepIndex: null,
+        stepQuote: '',
+      }),
+    );
+
+    expect(result.correctAnswer).toBe('1');
+    expect(result.verification.claims).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'final-answer',
+        expression: 'AI 正确答案',
+        status: 'verified',
+        recomputed: '1',
+      }),
+    ]));
+  });
+
+  it('未支持的后续问法不覆盖模型答案', () => {
+    const result = buildAiDiagnosis(
+      {
+        question: '设 A={1,2}，B={2,3}，求 A∩B 的子集个数',
+        finalAnswer: '2',
+        steps: [],
+      },
+      aiResult({
+        correctAnswer: '2',
+        standardSteps: [],
+        firstWrongStepIndex: null,
+        stepQuote: '',
+      }),
+    );
+
+    expect(result.correctAnswer).toBe('2');
+    expect(result.verification.claims).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'final-answer',
+        expression: 'AI 正确答案',
+        status: 'unverified',
+      }),
+    ]));
+  });
+});
+
+describe('核验层：空集写法', () => {
+  const question = '设 A={1}，B={2}，求 A∩B';
+
+  it('∅ 与 {} 都通过空集核验', () => {
+    expect(checkQuestionAnswer(question, [], '∅')).toMatchObject({ status: 'verified', expected: '{}' });
+    expect(checkQuestionAnswer(question, [], '{}')).toMatchObject({ status: 'verified', expected: '{}' });
+  });
+
+  it('{0} 表示含元素 0 的集合，与空集冲突', () => {
+    expect(checkQuestionAnswer(question, [], '{0}')).toMatchObject({ status: 'conflict', expected: '{}' });
+  });
+
+  it('空字符串是未提交，不是空集', () => {
+    expect(checkQuestionAnswer(question, [], '')).toMatchObject({ status: 'unverified' });
+    expect(checkQuestionAnswer(question, [], '  ')).toMatchObject({ status: 'unverified' });
+  });
+
+  it('步骤中的 A∩B=∅ 与 A∩B={} 都成立', () => {
+    expect(checkStudentStep(question, 'A∩B=∅').status).toBe('consistent');
+    expect(checkStudentStep(question, 'A∩B={}').status).toBe('consistent');
+  });
+
+  it('普通非空集合并保留元素顺序无关', () => {
+    expect(checkQuestionAnswer('设 A={1,2,3}，B={2,4}，求 A∪B', [], '{4,3,2,1}')).toMatchObject({
+      status: 'verified',
+      expected: '{1,2,3,4}',
+    });
+  });
+
+  it('变式筛选与判分入口识别空集', () => {
+    const variant = { stem: question, answer: '∅' };
+    const verified = verifyVariantCandidate(variant);
+    expect('verification' in verified).toBe(true);
+    if ('verification' in verified) expect(verified.verification.status).toBe('verified');
+
+    expect(judgeVariantAnswer(variant, '{}')).toEqual({ correct: true });
+    expect(judgeVariantAnswer(variant, '{0}')).toEqual({ correct: false });
+  });
+});
+
+describe('核验层：最终答案的等式', () => {
+  const question = '已知 f(x)=x，求 2f(3)';
+
+  it('6 通过，5=6 是不成立的等式', () => {
+    expect(checkQuestionAnswer(question, [], '6')).toMatchObject({ status: 'verified', expected: '6' });
+    expect(checkQuestionAnswer(question, [], '5=6')).toMatchObject({ status: 'conflict', expected: '6' });
+  });
+
+  it('2×3=6 是成立的等式，按现有输入约定通过', () => {
+    expect(checkQuestionAnswer(question, [], '2×3=6')).toMatchObject({ status: 'verified', expected: '6' });
+  });
+
+  it('f(2)=6 的左侧与题干矛盾，不因末尾是 6 而通过', () => {
+    expect(checkQuestionAnswer(question, [], 'f(2)=6')).toMatchObject({ status: 'conflict', expected: '6' });
+  });
+
+  it('parseNumericAnswer 保留答案标签与变量赋值，不取错误等式右侧', () => {
+    expect(parseNumericAnswer('f(-1)=6')).toBe(6);
+    expect(parseNumericAnswer('a5=11')).toBe(11);
+    expect(parseNumericAnswer('x=2')).toBe(2);
+    expect(parseNumericAnswer('5=6')).toBeNull();
+    expect(parseNumericAnswer('2×3=6')).toBe(6);
+    expect(answersEquivalent('5=6', '6')).toBe(false);
+    expect(answersEquivalent('2×3=6', '6')).toBe(true);
+    expect(answersEquivalent('f(-1)=6', '6')).toBe(true);
+  });
+
+  it('上层诊断用复算结果覆盖错误等式', () => {
+    const result = buildAiDiagnosis(
+      { question, finalAnswer: '6', steps: [] },
+      aiResult({
+        correctAnswer: 'f(2)=6',
+        standardSteps: [],
+        firstWrongStepIndex: null,
+        stepQuote: '',
+      }),
+    );
+
+    expect(result.correctAnswer).toBe('6');
+    expect(result.verification.claims).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'final-answer',
+        expression: 'AI 正确答案',
+        status: 'conflict',
+        recomputed: '6',
+      }),
+    ]));
+  });
+
+  it('变式判分入口拒绝错误等式，接受成立等式', () => {
+    const variant = { stem: question, answer: '6' };
+    expect(judgeVariantAnswer(variant, '5=6')).toEqual({ correct: false });
+    expect(judgeVariantAnswer(variant, '2×3=6')).toEqual({ correct: true });
   });
 });
