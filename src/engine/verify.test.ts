@@ -1146,7 +1146,7 @@ describe('核验层：集合元素个数与后续问法', () => {
   });
 
   it('不把交集 {2} 当作元素个数的标准答案', () => {
-    expect(checkQuestionAnswer(countQuestion, [], '{2}')).toMatchObject({ status: 'unverified', expected: '1' });
+    expect(checkQuestionAnswer(countQuestion, [], '{2}')).toMatchObject({ status: 'conflict', expected: '1' });
   });
 
   it('同样的集合只问 A∩B 时，{2} 仍应通过', () => {
@@ -1214,6 +1214,59 @@ describe('核验层：集合元素个数与后续问法', () => {
       }),
     ]));
   });
+
+  it.each([
+    '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集的元素个数',
+    '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集有几个元素',
+  ])('补集的元素个数按数值核验：%s', (question) => {
+    expect(checkQuestionAnswer(question, [], '3')).toMatchObject({ status: 'verified', expected: '3' });
+    expect(checkQuestionAnswer(question, [], '{3,4,5}')).toMatchObject({ status: 'conflict', expected: '3' });
+  });
+
+  it('问补集本身时，集合答案仍然通过', () => {
+    expect(checkQuestionAnswer('设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集', [], '{3,4,5}')).toMatchObject({
+      status: 'verified',
+      expected: '{3,4,5}',
+    });
+  });
+
+  it('补集后的未支持问法不会被截断成集合题', () => {
+    expect(checkQuestionAnswer('设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集的所有子集', [], '{3,4,5}')).toMatchObject({
+      status: 'unverified',
+    });
+    expect(checkQuestionAnswer('设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集的所有子集', [], '2')).toMatchObject({
+      status: 'unverified',
+    });
+  });
+
+  it('补集元素个数的错误候选不能进入已核验变式', () => {
+    const stem = '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集的元素个数';
+    expect(verifyVariantCandidate({ stem, answer: '3' })).toMatchObject({
+      verification: { status: 'verified', expected: '3' },
+    });
+    expect(verifyVariantCandidate({ stem, answer: '{3,4,5}' })).toMatchObject({
+      detail: expect.stringContaining('不一致'),
+    });
+    expect(judgeVariantAnswer({ stem, answer: '3' }, '3')).toEqual({ correct: true });
+    expect(judgeVariantAnswer({ stem, answer: '3' }, '{3,4,5}')).toEqual({ correct: false });
+  });
+
+  it('补集元素个数的自由题诊断保留数值答案 3', () => {
+    const question = '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集的元素个数';
+    const result = buildAiDiagnosis(
+      { question, finalAnswer: '3', steps: [] },
+      aiResult({ correctAnswer: '3', standardSteps: [], firstWrongStepIndex: null, stepQuote: '' }),
+    );
+    expect(result.correctAnswer).toBe('3');
+    expect(result.verification.claims).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'final-answer',
+        expression: 'AI 正确答案',
+        status: 'verified',
+        recomputed: '3',
+      }),
+    ]));
+  });
 });
 
 describe('核验层：空集写法', () => {
@@ -1278,6 +1331,7 @@ describe('核验层：最终答案的等式', () => {
     expect(parseNumericAnswer('x=2')).toBe(2);
     expect(parseNumericAnswer('5=6')).toBeNull();
     expect(parseNumericAnswer('2×3=6')).toBe(6);
+    expect(parseNumericAnswer('f(1/0)=6')).toBeNull();
     expect(answersEquivalent('5=6', '6')).toBe(false);
     expect(answersEquivalent('2×3=6', '6')).toBe(true);
     expect(answersEquivalent('f(-1)=6', '6')).toBe(true);
@@ -1309,5 +1363,27 @@ describe('核验层：最终答案的等式', () => {
     const variant = { stem: question, answer: '6' };
     expect(judgeVariantAnswer(variant, '5=6')).toEqual({ correct: false });
     expect(judgeVariantAnswer(variant, '2×3=6')).toEqual({ correct: true });
+  });
+
+  it.each(['f(1/0)=6', 'g(3)=6'])('未定义或无法复算的函数等式 %s 保持未核验', (answer) => {
+    expect(checkQuestionAnswer(question, [], answer)).toMatchObject({ status: 'unverified' });
+    expect(checkQuestionAnswer(question, [], answer).status).not.toBe('verified');
+  });
+
+  it('未定义的函数等式不能进入已核验变式，也不能判为答对', () => {
+    for (const answer of ['f(1/0)=6', 'g(3)=6']) {
+      const candidate = verifyVariantCandidate({ stem: question, answer });
+      expect('verification' in candidate).toBe(false);
+      expect(judgeVariantAnswer({ stem: question, answer: '6' }, answer)).toEqual({ correct: false });
+    }
+    expect(verifyVariantCandidate({ stem: question, answer: '2f(3)=6' })).toMatchObject({
+      verification: { status: 'verified', expected: '6' },
+    });
+  });
+
+  it('其他题型的合法变量赋值答案不被函数题约束破坏', () => {
+    expect(checkQuestionAnswer('解方程 2x=4', [], 'x=2')).toMatchObject({ status: 'verified' });
+    expect(parseNumericAnswer('x=2')).toBe(2);
+    expect(parseNumericAnswer('a5=11')).toBe(11);
   });
 });

@@ -112,6 +112,10 @@ export function judgeVariantAnswer(
   const check = checkQuestionAnswer(variant.stem, [], trimmed);
   if (check.status === 'verified') return { correct: true };
   if (check.status === 'conflict') return { correct: false };
+  // 含函数调用的等式无法完整复算时，不能退回字符串/标签等价把左侧丢掉。
+  if (trimmed.includes('=') && /[a-z]\s*\(/.test(normalizeAnswer(trimmed))) {
+    return { correct: false };
+  }
   return answersEquivalent(trimmed, variant.answer) ? { correct: true } : { correct: false };
 }
 

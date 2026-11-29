@@ -110,8 +110,12 @@ export function parseNumericAnswer(answer: string): number | null {
   // 项目已有的答案标签：函数值标签 f(-1)=6（实参必须是数值算式）。
   const functionLabel = /^[a-z]\s*\(([0-9.+\-*/^()π]*)\)\s*=\s*(.+)$/.exec(normalized);
   if (functionLabel) {
-    const labelValue = evaluateExpression(functionLabel[2]);
-    if (labelValue !== null) return labelValue;
+    // 实参本身必须可求值；f(1/0)=6 不能当作合法的函数值标签。
+    const argument = evaluateExpression(functionLabel[1]);
+    if (argument !== null && Number.isFinite(argument)) {
+      const labelValue = evaluateExpression(functionLabel[2]);
+      if (labelValue !== null) return labelValue;
+    }
   }
 
   // 项目已有的答案声明：x=2、a5=11、s5=40、a_n=5。
@@ -415,9 +419,10 @@ function checkFunctionAnswer(question: string, _steps: string[], answer: string)
   }
 
   const expectedText = formatNumber(expected);
+  const normalizedAnswer = normalizeMathText(answer);
   // 答案可以是一个数、同一个函数的表达式（如 2f(3)），或一条完整等式（如 2f(3)=6）。
   // 含等号时必须两侧都用题干函数复算，不能只取最后一个等号右侧。
-  const equation = normalizeMathText(answer).includes('=')
+  const equation = normalizedAnswer.includes('=')
     ? evaluateFunctionEqualityLine(model, answer)
     : null;
   let claimed: number | null;
@@ -433,9 +438,12 @@ function checkFunctionAnswer(question: string, _steps: string[], answer: string)
       };
     }
     claimed = first;
+  } else if (normalizedAnswer.includes('=') && /[a-z]\s*\(/.test(normalizedAnswer)) {
+    // 含函数调用的等式无法由题干函数完整求值时，不能退回通用标签解析把左侧丢掉。
+    claimed = null;
   } else {
     claimed = parseNumericAnswer(answer)
-      ?? evaluateFunctionExpression(model, normalizeMathText(answer));
+      ?? evaluateFunctionExpression(model, normalizedAnswer);
   }
   const status = compareAnswerValue(answer, expected, claimed);
   if (status === 'unverified') return unparsableValue(answer, expectedText, 'function');
@@ -1162,26 +1170,38 @@ interface SetRequest {
   cardinality: boolean;
 }
 
+function parseSetSuffix(suffix: string): 'set' | 'cardinality' | null {
+  if (/^(?:的值|等于多少|是多少|为多少|是什么|是哪一个|是哪个)?$/.test(suffix)) return 'set';
+  if (/^(?:中|里)?的?(?:元素(?:的)?(?:个数|数量|总数)(?:是多少|为多少)?|有几个元素|基数)$/.test(suffix)) {
+    return 'cardinality';
+  }
+  return null;
+}
+
 /** 识别集合题所求；后续问法不在白名单内时返回 null，不能只凭前缀给出结论。 */
 function requestedSetExpression(question: string): SetRequest | null {
   const text = normalizeMathText(question);
-  const complement = /([a-z{}∪∩()\\]+?)在u中的补集/.exec(text);
-  if (complement) return { expression: `u\\(${complement[1]})`, cardinality: false };
-  const shortComplement = /([a-z{}∪∩()\\]+?)的补集/.exec(text);
-  if (shortComplement) return { expression: `u\\(${shortComplement[1]})`, cardinality: false };
+  const complement = /([a-z{}∪∩()\\]+?)(?:在u中)?的补集/.exec(text);
+  if (complement && complement.index !== undefined) {
+    const suffix = text
+      .slice(complement.index + complement[0].length)
+      .replace(/[。；;？?！!、]+$/, '');
+    const ask = parseSetSuffix(suffix);
+    if (!ask) return null;
+    return {
+      expression: `u\\(${complement[1]})`,
+      cardinality: ask === 'cardinality',
+    };
+  }
 
   const requested = /(?:求|计算|则)([a-z{}∪∩()\\]+)/.exec(text);
   if (!requested || requested.index === undefined) return null;
   const suffix = text
     .slice(requested.index + requested[0].length)
     .replace(/[。；;？?！!、]+$/, '');
-  if (/^(?:的值|等于多少|是多少|为多少|是什么|是哪一个?)?$/.test(suffix)) {
-    return { expression: requested[1], cardinality: false };
-  }
-  if (/^(?:中|里)?的?(?:元素(?:的)?(?:个数|数量|总数)(?:是多少|为多少)?|有几个元素|基数)$/.test(suffix)) {
-    return { expression: requested[1], cardinality: true };
-  }
-  return null;
+  const ask = parseSetSuffix(suffix);
+  if (!ask) return null;
+  return { expression: requested[1], cardinality: ask === 'cardinality' };
 }
 
 class SetExpressionParser {
@@ -1295,6 +1315,15 @@ function checkSetAnswer(question: string, answer: string): AnswerCheck | null {
     const expectedText = String(expected.size);
     const claimed = parseNumericAnswer(answer);
     if (claimed === null) {
+      const claimedSet = parseSetLiteral(answer);
+      if (claimedSet) {
+        return {
+          status: 'conflict',
+          expected: expectedText,
+          detail: `题目要求 ${request.expression} 的元素个数，本地复算为 ${expectedText}；答案「${answer}」是一个集合，不是元素个数。`,
+          kind: 'set',
+        };
+      }
       return {
         status: 'unverified',
         expected: expectedText,
