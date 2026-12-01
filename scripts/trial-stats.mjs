@@ -141,6 +141,19 @@ function isFalsy(value) {
 export function parseLineNumber(value) {
   const text = String(value ?? '').trim();
   if (!text) return { kind: 'blank', line: null };
+
+  // 老师明确写出“第 N 行”时先按行号处理：备注里的“漏”只描述错误类型，
+  // 不能把已定位到具体行的样本改判为漏步；“漏列元素 4”里的 4 不是行号。
+  const markedLines = [...text.matchAll(/第\s*(\d+)\s*行/g)]
+    .map((match) => Number(match[1]))
+    .filter((line) => line >= 1);
+  if (/无法定位|无法判定/.test(text) || markedLines.length > 1) {
+    return { kind: 'none', line: null };
+  }
+  if (markedLines.length === 1) {
+    return { kind: 'line', line: markedLines[0] };
+  }
+
   const normalized = text
     .replace(/^第\s*/, '')
     .replace(/\s*行$/, '')
@@ -152,7 +165,7 @@ export function parseLineNumber(value) {
   }
   if (/漏|中间结果|未完成|还差最后/.test(text)) return { kind: 'omission', line: null };
   if (/整题正确|全对|答案正确/.test(text)) return { kind: 'correct', line: null };
-  if (/^(—|-|–|无|\/)$/.test(text) || /无法定位/.test(text)) return { kind: 'none', line: null };
+  if (/^(—|-|–|无|\/)$/.test(text)) return { kind: 'none', line: null };
   return { kind: 'other', line: null };
 }
 

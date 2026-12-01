@@ -48,6 +48,12 @@ describe('trial-stats CSV 解析', () => {
     expect(parseLineNumber('—')).toEqual({ kind: 'none', line: null });
     expect(parseLineNumber('')).toEqual({ kind: 'blank', line: null });
   });
+
+  it('老师明确标出第 N 行时，备注里的“漏”和其他数字不改变行号判定', () => {
+    expect(parseLineNumber('第2行漏了元素')).toEqual({ kind: 'line', line: 2 });
+    expect(parseLineNumber('第 2 行：漏列元素 4')).toEqual({ kind: 'line', line: 2 });
+    expect(parseLineNumber('无法定位，可能在第2行或第3行')).toEqual({ kind: 'none', line: null });
+  });
 });
 
 describe('trial-stats 三项指标', () => {
@@ -72,6 +78,22 @@ describe('trial-stats 三项指标', () => {
     expect(stats.variant.studentsCorrect).toBe(1);
     expect(stats.variant.answersAttempted).toBe(2);
     expect(stats.variant.answersCorrect).toBe(1);
+  });
+
+  it('老师标出具体行号时计入首错行分母，即使备注里出现“漏”', () => {
+    const csv = `\uFEFF${[
+      header,
+      line(['A01', 'S01', 'S2', '{4,5}', 'A∪B={1,2,3}', 'diagnosed', '3', '第2行漏了元素', '', '', '', '', '', '首次']),
+      line(['A02', 'S02', 'S2', '{4,5}', 'A∪B={1,2,3}', 'process-error', '2', '第 2 行：漏列元素 4', '', '', '', '', '', '首次']),
+      line(['A03', 'S03', 'S2', '{4,5}', 'A∪B={1,2,3}', 'diagnosed', '', '漏步', '', '', '', '', '', '首次']),
+    ].join('\r\n')}\r\n`;
+    const stats = computeTrialStats(parseTrialCsv(csv).rows);
+
+    expect(stats.firstLine.denominator).toBe(2);
+    expect(stats.firstLine.numerator).toBe(1);
+    expect(stats.firstLine.rate).toBe('50.0%');
+    expect(stats.firstLine.omissionSamples).toBe(1);
+    expect(stats.firstLine.omissionCorrect).toBe(1);
   });
 
   it('分母为 0 时显示无样本，不补默认值', () => {
