@@ -1162,8 +1162,12 @@ function parseCardinalityAnswer(answer: string): number | null {
   const text = normalizeAnswer(answer);
   if (!text) return null;
   const match = /^(?:一共有|总共有|共有|一共|总共|共)?([0-9]+)(?:个)?(?:元素)?$/.exec(text);
-  if (!match) return parseNumericAnswer(answer);
-  return Number(match[1]);
+  if (match) return Number(match[1]);
+  // 只接受纯数值算式。含函数标签、变量赋值或等号的答案不属于元素个数，
+  // 不能借用通用答案标签解析把 g(3)=3 的右侧当成数量。
+  if (!/^[0-9.+\-*/^()π]+$/.test(text)) return null;
+  const value = evaluateExpression(text);
+  return value !== null && Number.isFinite(value) ? value : null;
 }
 
 /** 只有明确写了花括号或空集记号时才当作集合答案，避免把“3个”“3个或4个”误判成集合。 */

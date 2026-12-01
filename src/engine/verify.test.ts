@@ -1225,6 +1225,24 @@ describe('核验层：集合元素个数与后续问法', () => {
     expect(judgeVariantAnswer({ stem, answer: '3' }, '大约3到4个')).toEqual({ correct: false });
   });
 
+  it.each(['g(3)=3', 'g（3）＝3'])('题目未定义函数时，等式 %s 不能作为元素个数通过核验', (answer) => {
+    const stem = '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集的元素个数';
+    expect(checkQuestionAnswer(stem, [], answer)).toMatchObject({ status: 'unverified' });
+    expect('verification' in verifyVariantCandidate({ stem, answer })).toBe(false);
+    expect(judgeVariantAnswer({ stem, answer: '3' }, answer)).toEqual({ correct: false });
+  });
+
+  it('元素个数仍接受纯数值、数量单位与成立算式，并保持原有错误边界', () => {
+    const stem = '设 U={1,2,3,4,5}，A={1,2}，求 A 在 U 中的补集的元素个数';
+    for (const answer of ['3', '一共3个元素', '1+2']) {
+      expect(checkQuestionAnswer(stem, [], answer)).toMatchObject({ status: 'verified', expected: '3' });
+      expect(judgeVariantAnswer({ stem, answer: '3' }, answer)).toEqual({ correct: true });
+    }
+    expect(checkQuestionAnswer(stem, [], '4个')).toMatchObject({ status: 'conflict', expected: '3' });
+    expect(checkQuestionAnswer(stem, [], '3个或4个')).toMatchObject({ status: 'unverified' });
+    expect(checkQuestionAnswer(stem, [], '{3,4,5}')).toMatchObject({ status: 'conflict', expected: '3' });
+  });
+
   it.each([
     '设 A={1,2}，B={2,3}，求 A∩B 的子集个数',
     '设 A={1,2}，B={2,3}，求 A∩B 的元素之和',
