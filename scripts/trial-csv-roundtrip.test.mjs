@@ -176,6 +176,47 @@ describe('试用 CSV：原始步骤与首错行对齐', () => {
     ]);
   });
 
+  it('S2 直接抄写题干集合后，整题正确且 CSV 不生成首错行', () => {
+    const state = submit(startS2(), '{4,5}', [
+      'A={1,2}',
+      'B={2,3}',
+      'U={1,2,3,4,5}',
+      'U\\(A∪B)={4,5}',
+    ]);
+    expect(state.drafts[0].diagnosis.status).toBe('correct');
+    expect(state.drafts[0].diagnosis.firstWrongStepIndex).toBeNull();
+
+    const parsed = parseTrialCsv(toTrialCsv(record(state, [])));
+    expect(parsed.rows[0].steps.split('\n')).toEqual([
+      'A={1,2}',
+      'B={2,3}',
+      'U={1,2,3,4,5}',
+      'U\\(A∪B)={4,5}',
+    ]);
+    expect(parsed.rows[0].status).toBe('correct');
+    expect(parsed.rows[0].systemLine).toBe('—');
+  });
+
+  it('S2 抄错题干集合 A 时，CSV 首错行指向第 1 行并保留原句', () => {
+    const state = submit(startS2(), '{4,5}', [
+      'A={1,3}',
+      'B={2,3}',
+      'U\\(A∪B)={4,5}',
+    ]);
+    expect(state.drafts[0].diagnosis.status).toBe('process-error');
+    expect(state.drafts[0].diagnosis.firstWrongStepIndex).toBe(0);
+    expect(state.drafts[0].diagnosis.stepQuote).toBe('A={1,3}');
+
+    const parsed = parseTrialCsv(toTrialCsv(record(state, [])));
+    expect(parsed.rows[0].steps.split('\n')).toEqual([
+      'A={1,3}',
+      'B={2,3}',
+      'U\\(A∪B)={4,5}',
+    ]);
+    expect(parsed.rows[0].status).toBe('process-error');
+    expect(parsed.rows[0].systemLine).toBe('1');
+  });
+
   it('S2 辅助计算补全后，修改轮次不再保留旧首错行', () => {
     let state = submit(startS2(), '{4,5}', [
       'U\\(A∩B)={1,3,4}',

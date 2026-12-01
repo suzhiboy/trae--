@@ -194,6 +194,7 @@ function setStepValueDiagnosis(
   status: 'process-error' | 'unknown',
 ): AttemptDiagnosis {
   const auxiliary = issue.kind === 'auxiliary-missing';
+  const namedMismatch = issue.kind === 'named-set-mismatch';
   const missingText = issue.missing.length > 0
     ? `漏列了元素 ${issue.missing.join('、')}`
     : '的集合结果不成立';
@@ -201,9 +202,13 @@ function setStepValueDiagnosis(
     ? status === 'process-error'
       ? `结果正确，但辅助计算${missingText}`
       : `辅助计算${missingText}`
-    : status === 'process-error'
-      ? '结果正确，但这一步的集合结果不成立'
-      : '这一步的集合结果与已知条件不一致';
+    : namedMismatch
+      ? status === 'process-error'
+        ? '结果正确，但题干集合的抄写不一致'
+        : '这一步与题干给出的集合不一致'
+      : status === 'process-error'
+        ? '结果正确，但这一步的集合结果不成立'
+        : '这一步的集合结果与已知条件不一致';
 
   return {
     isCorrect: false,
@@ -219,11 +224,17 @@ function setStepValueDiagnosis(
           '先写出 A∩B 的全部元素，再逐个从 U 中删除，核对漏掉的元素。',
           '保留后面正确的 U\\(A∪B) 结果，同时把这一行辅助计算写完整。',
         ]
-      : [
-          '对照题干给出的全集和集合，重新计算这一步。',
-          '把这一步写成“左边=右边”的集合等式，再提交一次。',
-          '如果无法确定该用交集还是并集，先回答下面的追问。',
-        ],
+      : namedMismatch
+        ? [
+            '对照题干重新抄写这一行的集合元素。',
+            '先确认 A、B、U 的定义，再继续后面的补集计算。',
+            '如果题干集合本身不确定，先回答下面的追问。',
+          ]
+        : [
+            '对照题干给出的全集和集合，重新计算这一步。',
+            '把这一步写成“左边=右边”的集合等式，再提交一次。',
+            '如果无法确定该用交集还是并集，先回答下面的追问。',
+          ],
     confidence: 'medium',
     firstWrongStepIndex: issue.index,
     focusStepIndex: issue.index,
@@ -233,7 +244,9 @@ function setStepValueDiagnosis(
     alternativePatternIds: [],
     probe: auxiliary
       ? `这一行应得到 ${issue.expected}；你从 U 中删去交集后，漏掉了哪个元素？`
-      : `这一步应得到 ${issue.expected}；你算出 ${issue.actual} 时用了哪一步运算？`,
+      : namedMismatch
+        ? `这一行与题干给出的 ${issue.expected} 不一致；你是从哪一步开始抄错的？`
+        : `这一步应得到 ${issue.expected}；你算出 ${issue.actual} 时用了哪一步运算？`,
     processNote: status === 'process-error' ? '结果正确，但这一步需要检查。' : null,
   };
 }

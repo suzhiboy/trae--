@@ -3,6 +3,7 @@ import { questionRules } from '../data/practiceRules';
 import { findAnyQuestion, TRIAL_QUESTION_IDS, trialGroup } from '../data/trial';
 import { trialQuestionRules } from '../data/trialRules';
 import { diagnoseAttempt } from './attempt';
+import { analyzeSetSteps } from './setSteps';
 
 describe('试用专用题与主题库隔离', () => {
   it('试用组使用 F1/S1/F2/S2 四题，但不进入主 12 题目录', () => {
@@ -319,6 +320,87 @@ describe('S2：U={1,2,3,4,5}，求 U\\(A∪B)', () => {
     expect(diagnosis.status).toBe('correct');
     expect(diagnosis.firstWrongStepIndex).toBeNull();
     expect(diagnosis.focusStepIndex).toBeNull();
+  });
+
+  it('直接抄写题干集合 A、B、U 时按题干模型复算通过', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['A={1,2}', 'B={2,3}', 'U={1,2,3,4,5}', 'U\\(A∪B)={4,5}'],
+    });
+    expect(diagnosis.status).toBe('correct');
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+    expect(diagnosis.focusStepIndex).toBeNull();
+  });
+
+  it('抄错题干集合 A 时定位第 1 行并保留原句', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['A={1,3}', 'B={2,3}', 'U\\(A∪B)={4,5}'],
+    });
+    expect(diagnosis.status).toBe('process-error');
+    expect(diagnosis.firstWrongStepIndex).toBe(0);
+    expect(diagnosis.focusStepIndex).toBe(0);
+    expect(diagnosis.stepQuote).toBe('A={1,3}');
+    expect(diagnosis.evidence).toContain('第 1 步「A={1,3}」');
+    expect(diagnosis.evidence).toContain('题干中的 A={1,2}');
+  });
+
+  it('抄错全集 U 时同样定位该行', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['U={1,2,3,4}', 'A={1,2}', 'B={2,3}', 'U\\(A∪B)={4,5}'],
+    });
+    expect(diagnosis.status).toBe('process-error');
+    expect(diagnosis.firstWrongStepIndex).toBe(0);
+    expect(diagnosis.stepQuote).toBe('U={1,2,3,4}');
+    expect(diagnosis.evidence).toContain('题干中的 U={1,2,3,4,5}');
+  });
+
+  it('集合行换序或元素换序后仍按题干模型复算', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['U={5,4,3,2,1}', 'B={3,2}', 'A={2,1}', 'U\\(A∪B)={4,5}'],
+    });
+    expect(diagnosis.status).toBe('correct');
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+    expect(diagnosis.focusStepIndex).toBeNull();
+  });
+
+  it('集合名与取值来自题干模型，不依赖样例数字', () => {
+    const analysis = analyzeSetSteps(
+      ['X={1,2,4}', 'Y={3,4}', 'V={1,2,3,4,5,6}', 'V\\(X∪Y)={5,6}'],
+      {
+        kind: 'set-union-complement',
+        labels: { universe: 'V', a: 'X', b: 'Y' },
+        universe: ['1', '2', '3', '4', '5', '6'],
+        a: ['1', '2', '4'],
+        b: ['3', '4'],
+        unionAsIntersectionPatternId: 'union-pattern',
+        complementOfIntersectionPatternId: 'complement-pattern',
+        complementMismatchPatternId: 'mismatch-pattern',
+      },
+    );
+    expect(analysis.issue).toBeNull();
+    expect(analysis.checkStep).toBeNull();
+    expect(analysis.verifiedIndexes.size).toBe(4);
+  });
+
+  it('题干集合行存在时，未定义的 C 仍保留待核验提示', () => {
+    const diagnosis = diagnoseAttempt({
+      questionId: 'trial-set-union-complement',
+      finalAnswer: '{4,5}',
+      steps: ['A={1,2}', 'B={2,3}', 'U\\(A∪B)=C={4,5}'],
+    });
+    expect(diagnosis.status).toBe('unknown');
+    expect(diagnosis.isCorrect).toBe(true);
+    expect(diagnosis.firstWrongStepIndex).toBeNull();
+    expect(diagnosis.focusStepIndex).toBe(2);
+    expect(diagnosis.stepQuote).toBe('U\\(A∪B)=C={4,5}');
+    expect(diagnosis.evidence).toContain('C 没有在题目或草稿中定义');
   });
 
   it('辅助计算漏列元素时指向第 1 行，并按实际集合差异生成错因', () => {

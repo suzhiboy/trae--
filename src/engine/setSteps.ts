@@ -7,6 +7,8 @@ export type SetStepIssueKind =
   | 'complement-mismatch'
   /** 辅助计算的是交集补集，只是漏列了元素；不是把并集取成了交集。 */
   | 'auxiliary-missing'
+  /** 学生抄写题干集合时，右侧与题干定义不一致。 */
+  | 'named-set-mismatch'
   | 'wrong-value';
 
 export interface SetStepIssue {
@@ -43,6 +45,7 @@ type SetValue = Set<string>;
 
 type SegmentKind =
   | 'literal'
+  | 'named'
   | 'union'
   | 'intersection'
   | 'complement-union'
@@ -53,11 +56,14 @@ interface SegmentEvaluation {
   kind: SegmentKind;
   value: SetValue;
   base?: SetValue;
+  /** named 片段在题干中的集合名，例如 A、B、U。 */
+  name?: string;
 }
 
 interface LhsInfo {
   kind: SegmentKind;
   base?: string[];
+  name?: string;
 }
 
 interface ComputedSets {
@@ -66,6 +72,8 @@ interface ComputedSets {
   unionLiteral: string;
   intersectionLiteral: string;
   complementUnionLiteral: string;
+  /** 题干模型中的 A、B、U，按归一化名称索引。 */
+  named: Map<string, string[]>;
   complementOf: (values: string[]) => string[];
 }
 
@@ -107,6 +115,11 @@ function parseLhs(lhs: string, model: SetUnionComplementModel): LhsInfo | null {
   const union = `${a}∪${b}`;
   const intersection = `${a}∩${b}`;
 
+  // 学生直接抄写题干集合时，A、B、U 本身也是可复算的集合。
+  if (lhs === universe) return { kind: 'named', name: model.labels.universe };
+  if (lhs === a) return { kind: 'named', name: model.labels.a };
+  if (lhs === b) return { kind: 'named', name: model.labels.b };
+
   if (lhs === union) return { kind: 'union' };
   if (lhs === intersection) return { kind: 'intersection' };
 
@@ -138,6 +151,11 @@ function evaluateSegment(
   const info = parseLhs(segment, model);
   if (!info) return null;
 
+  if (info.kind === 'named' && info.name) {
+    const value = computed.named.get(normalizeAnswer(info.name));
+    if (!value) return null;
+    return { kind: 'named', value: new Set(value), name: info.name };
+  }
   if (info.kind === 'union') return { kind: 'union', value: new Set(computed.union) };
   if (info.kind === 'intersection') return { kind: 'intersection', value: new Set(computed.intersection) };
   if (info.kind === 'complement-union') {
@@ -184,6 +202,11 @@ export function analyzeSetSteps(
     unionLiteral: setLiteral(union),
     intersectionLiteral: setLiteral(intersection),
     complementUnionLiteral: setLiteral(complementOf(union)),
+    named: new Map([
+      [normalizeAnswer(model.labels.universe), universe],
+      [normalizeAnswer(model.labels.a), a],
+      [normalizeAnswer(model.labels.b), b],
+    ]),
     complementOf,
   };
 
@@ -251,6 +274,20 @@ export function analyzeSetSteps(
     const linePrefix = `第 ${lineIndex + 1} 步第 ${wrongIndex + 1} 段 ${segment}`;
     const missing = [...baseline.value].filter((element) => !wrong.value.has(element));
     const extra = [...wrong.value].filter((element) => !baseline.value.has(element));
+
+    // 抄写题干集合：这一行以 A、B 或 U 本身为基准，右侧必须与题干定义一致。
+    if (baseline.kind === 'named' && baseline.name) {
+      return makeIssue(
+        'named-set-mismatch',
+        lineIndex,
+        quote,
+        expected,
+        actual,
+        `${linePrefix} 与题干中的 ${baseline.name}=${expected} 不一致。`,
+        missing,
+        extra,
+      );
+    }
 
     // 真正用错集合：这一行以所求的 U\(A∪B) 为基准，却把交集补集当成它的结果。
     const baselineIsRequestedComplement = baseline.kind === 'complement-union'
