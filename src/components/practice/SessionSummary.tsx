@@ -15,9 +15,19 @@ const KnowledgeGraph = lazy(() => import('../KnowledgeGraph'));
 const attemptStatus = {
   correct: '答案正确',
   diagnosed: '已诊断典型错误',
-  'process-error': '结果正确，过程需检查',
+  'process-error': '最终答案正确，但过程有错',
   unknown: '证据不足',
 } as const;
+
+/** 明细里同时保留最终答案与过程状态，避免把“答案对”误读成整题通过。 */
+function attemptStatusText(attempt: PracticeAttempt): string {
+  if (attempt.kind !== 'answered' || !attempt.diagnosis) return '未生成诊断';
+  if (attempt.diagnosis.status === 'process-error') return '最终答案正确，但过程有错';
+  if (attempt.diagnosis.status === 'unknown' && attempt.diagnosis.isCorrect) {
+    return '最终答案正确，但过程尚未核验';
+  }
+  return attemptStatus[attempt.diagnosis.status];
+}
 
 function verificationText(attempt: PracticeAttempt): string {
   if (attempt.kind !== 'answered') return '未生成变式';
@@ -42,7 +52,8 @@ export function buildPlainTextReport(report: SessionReport, groupTitle: string):
   const lines = [
     'KNOWLEDGE DETECTIVE / 练习报告',
     `题组：${groupTitle}`,
-    `总题数：${report.total}；实际作答：${report.answered}；答对：${report.correct}；正确率：${Math.round(report.accuracy)}%`,
+    `总题数：${report.total}；实际作答：${report.answered}；整题通过：${report.correct} / ${report.answered}；整题通过率：${Math.round(report.accuracy)}%`,
+    '口径：整题通过率 = 整题通过数 ÷ 已作答数；跳过和“我不会”不计入分母。',
     `典型错误：${report.diagnosed}；过程需检查：${report.processError}；证据不足：${report.unknown}；跳过：${report.skipped}；我不会：${unanswered}`,
     `变式首次答对：${report.attempts.filter((attempt) => attempt.verification === 'corrected' && attempt.variantAttempts === 1).length} / 实际尝试：${report.attempts.filter((attempt) => attempt.variantAttempts > 0).length}`,
     `平均作答用时：${Math.round(report.averageSeconds)} 秒`,
@@ -58,7 +69,7 @@ export function buildPlainTextReport(report: SessionReport, groupTitle: string):
       lines.push(`状态：${attempt.kind === 'skipped' ? '已跳过' : '我不会'}；用时：${attempt.elapsedSeconds} 秒；未生成诊断。`, '');
       return;
     }
-    const status = attempt.diagnosis ? attemptStatus[attempt.diagnosis.status] : '未诊断';
+    const status = attemptStatusText(attempt);
     lines.push(`状态：${status}；用时：${attempt.elapsedSeconds} 秒`);
     lines.push(`最终答案：${attempt.finalAnswer}`);
     lines.push(`解题步骤：${attempt.steps.filter((step) => step.trim()).join(' → ') || '未填写'}`);
@@ -133,7 +144,7 @@ export default function SessionSummary({
         <div>
           <span>SESSION COMPLETE / {groupTitle}</span>
           <h3 id="practice-summary-title">这组题，已经有下一步。</h3>
-          <p>报告只根据本次实际作答生成；跳过与“我不会”不计入正确率分母。</p>
+          <p>报告只根据本次实际作答生成；每题明细区分整题通过与过程状态。</p>
         </div>
         <div className="practice-summary__actions">
           <button type="button" data-testid="practice-copy-report" className="outline-button" onClick={copyReport}>
@@ -152,11 +163,14 @@ export default function SessionSummary({
       </span>
 
       <div className="practice-summary__metrics">
-        <div><span>正确率</span><strong>{Math.round(report.accuracy)}%</strong></div>
-        <div><span>答对 / 作答</span><strong>{report.correct} / {report.answered}</strong></div>
+        <div><span>整题通过率</span><strong>{Math.round(report.accuracy)}%</strong></div>
+        <div><span>整题通过 / 已作答</span><strong>{report.correct} / {report.answered}</strong></div>
         <div><span>平均用时</span><strong>{Math.round(report.averageSeconds)}s</strong></div>
         <div><span>薄弱知识点</span><strong>{report.weakNodeIds.length}</strong></div>
       </div>
+      <p className="practice-summary__metric-note">
+        整题通过率 = 整题通过数 ÷ 已作答数；跳过和“我不会”不计入分母。
+      </p>
       <div className="practice-summary__statuses">
         <span>典型错误 {report.diagnosed}</span>
         <span>过程需检查 {report.processError}</span>
@@ -186,7 +200,7 @@ export default function SessionSummary({
                 <p>{attempt.kind === 'answered' ? `答：${attempt.finalAnswer}` : attempt.kind === 'skipped' ? '已跳过' : '我不会'}</p>
               </div>
               <div>
-                <b>{attempt.kind === 'answered' && attempt.diagnosis ? attemptStatus[attempt.diagnosis.status] : '未生成诊断'}</b>
+                <b>{attemptStatusText(attempt)}</b>
                 <small>{attempt.elapsedSeconds}s · {verificationText(attempt)}</small>
               </div>
             </article>

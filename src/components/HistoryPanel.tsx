@@ -38,8 +38,8 @@ export default function HistoryPanel({
                   </time>
                 </div>
                 <div className="practice-history__stats">
-                  <span>正确率 <b>{Math.round(item.report.accuracy)}%</b></span>
-                  <span>答对 {item.report.correct}/{item.report.answered}</span>
+                  <span>整题通过率 <b>{Math.round(item.report.accuracy)}%</b></span>
+                  <span>整题通过 {item.report.correct}/{item.report.answered}</span>
                   <span>薄弱 {item.report.weakNodeIds.length}</span>
                   <span>跳过 {item.report.skipped} · 不会 {unanswered}</span>
                 </div>

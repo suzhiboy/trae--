@@ -66,7 +66,7 @@ describe('summarizeSession', () => {
     expect(report.attempts).toEqual(attempts);
   });
 
-  it('统计各状态、正确率和实际作答用时，跳过与我不会均不计入分母', () => {
+  it('统计各状态、整题通过率和实际作答用时，跳过与我不会均不计入分母', () => {
     const attempts = [
       answered('function-negative-input', '6', [], 10, 'not-required'),
       answered('function-negative-input', '2', ['f(-1)=1-2+3'], 20),
