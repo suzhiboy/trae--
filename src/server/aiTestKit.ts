@@ -29,6 +29,8 @@ export interface MockOptions {
   /** GET /models 的返回；设为 null 时返回 404。 */
   models?: string[] | null;
   modelsStatus?: number;
+  /** 只对图片识别请求返回该状态码；文本请求仍正常返回。 */
+  imageStatus?: number;
 }
 
 const freeformResult = {
@@ -175,6 +177,11 @@ export async function startMockUpstream(options: MockOptions = {}): Promise<Mock
     if (options.location) {
       response.writeHead(options.status ?? 302, { Location: options.location });
       response.end();
+      return;
+    }
+    if (options.imageStatus && options.imageStatus >= 400 && record.prompt.includes('题目转录员')) {
+      response.writeHead(options.imageStatus, { 'Content-Type': 'application/json' });
+      response.end('{"error":"image-unsupported"}');
       return;
     }
     if (options.status && options.status >= 400) {

@@ -694,3 +694,117 @@ describe('连接测试与模型列表', () => {
     });
   }, 20000);
 });
+
+describe('路径预览与文本/图片分别验证', () => {
+  it('公开的路径预览与上游实际收到的路径一致', async () => {
+    const upstream = await startMockUpstream();
+    const app = await startApp({
+      AI_PROVIDERS: providersJson([
+        providerEntry({
+          id: 'campus-relay',
+          label: '校园中转站',
+          baseUrl: `http://127.0.0.1:${upstream.port}/campus/ai/v1`,
+          textModels: ['claude-sonnet-4-5-relay'],
+          jsonMode: 'none',
+        }),
+      ]),
+    });
+
+    const provider = app.health.providers?.find((item) => item.id === 'campus-relay') as {
+      domain: string; basePath: string; chatPath: string; modelsPath: string;
+    };
+    expect(provider.chatPath).toBe('/campus/ai/v1/chat/completions');
+    expect(provider.modelsPath).toBe('/campus/ai/v1/models');
+    expect(`${provider.domain}${provider.chatPath}`)
+      .toBe(`127.0.0.1:${upstream.port}/campus/ai/v1/chat/completions`);
+
+    const response = await postJson(app.port, '/api/ai/test', {
+      credentialMode: 'custom',
+      providerId: 'campus-relay',
+      model: 'claude-sonnet-4-5-relay',
+      apiKey: 'relay-key',
+    });
+    expect(response.status).toBe(200);
+    expect(upstream.requests[0].path).toBe(provider.chatPath);
+  }, 20000);
+
+  it('文本通过时不会顺带声明图片可用', async () => {
+    const upstream = await startMockUpstream();
+    const app = await startApp({
+      AI_PROVIDERS: providersJson([
+        providerEntry({ id: 'relay-a', baseUrl: `http://127.0.0.1:${upstream.port}/v1` }),
+      ]),
+    });
+
+    const test = await postJson(app.port, '/api/ai/test', {
+      credentialMode: 'custom',
+      providerId: 'relay-a',
+      model: 'mock-model',
+      apiKey: 'key',
+    });
+    expect(test.status).toBe(200);
+    expect(await test.json()).toMatchObject({ ok: true, model: 'mock-model' });
+    // 没有发起任何图片请求：图片识别只能由实际识别结果来证明。
+    expect(upstream.requests).toHaveLength(1);
+    expect(upstream.requests[0].prompt).not.toContain('题目转录员');
+  }, 20000);
+
+  it('文本通过但图片输入不受支持时给出可执行的下一步', async () => {
+    const upstream = await startMockUpstream({ imageStatus: 400 });
+    const app = await startApp({
+      AI_PROVIDERS: providersJson([
+        providerEntry({
+          id: 'relay-a',
+          baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
+          visionModels: ['text-only-model'],
+        }),
+      ]),
+    });
+
+    const test = await postJson(app.port, '/api/ai/test', {
+      credentialMode: 'custom',
+      providerId: 'relay-a',
+      model: 'mock-model',
+      apiKey: 'key',
+    });
+    expect(test.status).toBe(200);
+
+    const recognize = await postJson(app.port, '/api/recognize', {
+      ...imageRequest,
+      credentialMode: 'custom',
+      providerId: 'relay-a',
+      visionModel: 'text-only-model',
+      apiKey: 'key',
+    });
+    expect(recognize.status).toBe(502);
+    const payload = await recognize.json() as { error?: string; message?: string };
+    expect(payload.error).toBe('vision-model-required');
+    expect(payload.message).toContain('图片');
+  }, 20000);
+
+  it('模型列表不可用时仍可用手填模型完成文本调用', async () => {
+    const upstream = await startMockUpstream({ models: null });
+    const app = await startApp({
+      AI_PROVIDERS: providersJson([
+        providerEntry({ id: 'relay-a', baseUrl: `http://127.0.0.1:${upstream.port}/v1` }),
+      ]),
+    });
+
+    const list = await postJson(app.port, '/api/ai/models', {
+      credentialMode: 'custom',
+      providerId: 'relay-a',
+      apiKey: 'key',
+    });
+    expect(await list.json()).toMatchObject({ error: 'models-unavailable' });
+
+    const diagnose = await postJson(app.port, '/api/freeform-diagnose', {
+      ...freeformRequest,
+      credentialMode: 'custom',
+      providerId: 'relay-a',
+      model: 'handwritten-model',
+      apiKey: 'key',
+    });
+    expect(diagnose.status).toBe(200);
+    expect(upstream.requests.at(-1)?.model).toBe('handwritten-model');
+  }, 20000);
+});

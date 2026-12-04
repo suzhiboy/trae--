@@ -6,6 +6,13 @@ import {
   resolveProviderRegistry,
   resolveRequestConfig,
 } from '../../server/ai/providers.mjs';
+import { buildAnthropicUrl, buildOpenAiChatUrl } from '../../server/ai/protocols.mjs';
+import {
+  RELAY_TEMPLATE,
+  RELAY_TEMPLATE_FIELDS,
+  RELAY_TEMPLATE_JSON,
+  relayTemplateChatPath,
+} from '../../server/ai/relayTemplate.mjs';
 
 function registryWith(environment) {
   return resolveProviderRegistry({
@@ -241,5 +248,81 @@ describe('供应商注册表：配置边界', () => {
   it('ConfigError 携带状态码，便于路由直接返回', () => {
     const error = new ConfigError('example', 403);
     expect(error).toMatchObject({ name: 'ConfigError', code: 'example', status: 403 });
+  });
+});
+
+describe('公开目录：最终请求路径与模型提示', () => {
+  it('带前缀的 OpenAI 中转站预览 /ai/v1/chat/completions，模型别名含 claude 也一样', () => {
+    const registry = registryWith({ AI_PROVIDERS: RELAY_TEMPLATE_JSON });
+    const health = buildHealth(registry);
+    const provider = health.providers.find((item) => item.id === 'campus-relay');
+
+    expect(provider).toMatchObject({
+      protocol: 'openai',
+      domain: 'relay.example.edu',
+      basePath: '/ai/v1',
+      chatPath: '/ai/v1/chat/completions',
+      modelsPath: '/ai/v1/models',
+      siteKey: false,
+    });
+    expect(provider.chatPath).toBe(new URL(buildOpenAiChatUrl(RELAY_TEMPLATE[0].baseUrl)).pathname);
+    expect(health.providers.find((item) => item.id === 'campus-relay').chatPath)
+      .toBe(relayTemplateChatPath());
+  });
+
+  it('Anthropic 中转站保留前缀并生成 /v1/messages，不重复 /v1', () => {
+    const registry = registryWith({
+      AI_PROVIDERS: JSON.stringify([{
+        id: 'claude-relay',
+        label: 'Claude 中转',
+        protocol: 'anthropic',
+        baseUrl: 'https://relay.example.com/anthropic',
+        textModels: ['claude-sonnet-4-5'],
+      }]),
+    });
+    const provider = buildHealth(registry).providers.find((item) => item.id === 'claude-relay');
+
+    expect(provider.chatPath).toBe('/anthropic/v1/messages');
+    expect(provider.chatPath).toBe(new URL(buildAnthropicUrl('https://relay.example.com/anthropic', 'messages')).pathname);
+
+    const withV1 = registryWith({
+      AI_PROVIDERS: JSON.stringify([{
+        id: 'claude-relay',
+        label: 'Claude 中转',
+        protocol: 'anthropic',
+        baseUrl: 'https://relay.example.com/anthropic/v1',
+        textModels: ['claude-sonnet-4-5'],
+      }]),
+    });
+    expect(buildHealth(withV1).providers.find((item) => item.id === 'claude-relay').chatPath)
+      .toBe('/anthropic/v1/messages');
+  });
+
+  it('内置供应商带模型填写提示，公开信息不含任何密钥', () => {
+    const health = buildHealth(registryWith({}));
+    const volcengine = health.providers.find((item) => item.id === 'volcengine');
+
+    expect(volcengine.textModelHint).toContain('接入点 ID');
+    expect(volcengine.chatPath).toBe('/api/v3/chat/completions');
+    expect(JSON.stringify(health)).not.toContain('apiKey');
+    expect(health.providers.every((item) => item.siteKey === false)).toBe(true);
+  });
+
+  it('文档里的中转站模板能读回，必填字段都有说明', () => {
+    const registry = registryWith({ AI_PROVIDERS: RELAY_TEMPLATE_JSON });
+    const provider = registry.byId.get('campus-relay');
+
+    expect(provider).toMatchObject({
+      id: 'campus-relay',
+      label: '校园中转站',
+      protocol: 'openai',
+      baseUrl: 'https://relay.example.edu/ai/v1',
+      textModels: ['relay-text-model'],
+      visionModels: ['relay-vision-model'],
+      apiKey: '',
+    });
+    expect(RELAY_TEMPLATE_FIELDS.filter((item) => item.required).map((item) => item.field))
+      .toEqual(['id', 'label', 'protocol', 'baseUrl', 'textModels']);
+    expect(registry.warnings).toEqual([]);
   });
 });
