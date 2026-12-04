@@ -3,6 +3,12 @@
 // 注意：所有携带凭证的请求都禁止跟随跳转，避免 Key 被转发到其他域名。
 
 import { ANTHROPIC_VERSION } from './providers.mjs';
+import {
+  buildAnthropicModelsUrl,
+  buildAnthropicUrl,
+  buildOpenAiChatUrl,
+  buildOpenAiModelsUrl,
+} from './urls.mjs';
 
 export class ModelError extends Error {
   constructor(code, status = 502, retryAfter = null) {
@@ -14,30 +20,8 @@ export class ModelError extends Error {
   }
 }
 
-function trimBase(baseUrl) {
-  return String(baseUrl || '').replace(/\/+$/, '');
-}
-
-/** Base URL 保留管理员配置的路径前缀，只追加 /chat/completions。 */
-export function buildOpenAiChatUrl(baseUrl) {
-  const base = trimBase(baseUrl);
-  return /\/chat\/completions$/.test(base) ? base : `${base}/chat/completions`;
-}
-
-/** Base URL 已带 /v1 时不重复追加；自定义前缀原样保留。 */
-export function buildAnthropicUrl(baseUrl, suffix) {
-  const base = trimBase(baseUrl);
-  if (base.endsWith(`/${suffix}`)) return base;
-  return base.endsWith('/v1') ? `${base}/${suffix}` : `${base}/v1/${suffix}`;
-}
-
-export function buildOpenAiModelsUrl(baseUrl) {
-  return `${trimBase(baseUrl)}/models`;
-}
-
-export function buildAnthropicModelsUrl(baseUrl) {
-  return buildAnthropicUrl(baseUrl, 'models');
-}
+// 地址拼接统一放在 urls.mjs；这里重新导出，保持既有调用方与测试不变。
+export { buildAnthropicModelsUrl, buildAnthropicUrl, buildOpenAiChatUrl, buildOpenAiModelsUrl };
 
 function isRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);

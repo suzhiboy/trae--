@@ -7,6 +7,8 @@
 //    自动生成一个默认供应商，保证旧部署升级后原样运行。
 // 3. 内置的 BYOK 目录：火山方舟、DeepSeek、OpenAI、Anthropic，仅用于用户自带 Key。
 
+import { chatPathFor, modelsPathFor } from './urls.mjs';
+
 const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}$/;
 const OVERRIDE_FIELDS = ['baseUrl', 'baseURL', 'apiBase', 'apiBaseUrl', 'endpoint', 'apiEndpoint'];
@@ -91,6 +93,8 @@ export function builtinProviders() {
       visionModels: [],
       suggestedTextModels: [],
       suggestedVisionModels: [],
+      textModelHint: '火山方舟可以手填自己的接入点 ID（形如 ep-2024xxxx），也可以填控制台给出的模型名称。',
+      visionModelHint: '图片识别需要支持多模态的接入点或模型；留空时会回退到文本模型。',
       apiKey: '',
       customKey: true,
       jsonMode: 'json_object',
@@ -108,6 +112,8 @@ export function builtinProviders() {
       visionModels: [],
       suggestedTextModels: ['deepseek-chat', 'deepseek-reasoner'],
       suggestedVisionModels: [],
+      textModelHint: '填写控制台文档中的模型名称，例如 deepseek-chat、deepseek-reasoner。',
+      visionModelHint: 'DeepSeek 文本模型不支持图片输入；图片识别需要另选支持图片的供应商。',
       apiKey: '',
       customKey: true,
       // DeepSeek reasoner 不保证支持 response_format；内置入口统一用提示词要求 JSON，兼容两种模型。
@@ -126,6 +132,8 @@ export function builtinProviders() {
       visionModels: [],
       suggestedTextModels: ['gpt-4o-mini', 'gpt-4o'],
       suggestedVisionModels: ['gpt-4o-mini', 'gpt-4o'],
+      textModelHint: '填写账号可用的模型名称，例如 gpt-4o-mini；建议列表只是可编辑示例，不代表你的账号一定可用。',
+      visionModelHint: '图片识别需要支持图片输入的模型；留空时会回退到文本模型。',
       apiKey: '',
       customKey: true,
       jsonMode: 'json_object',
@@ -143,6 +151,8 @@ export function builtinProviders() {
       visionModels: [],
       suggestedTextModels: ['claude-sonnet-4-5', 'claude-haiku-4-5'],
       suggestedVisionModels: ['claude-sonnet-4-5', 'claude-haiku-4-5'],
+      textModelHint: '填写控制台文档中的模型名称，例如 claude-sonnet-4-5；建议列表不代表你的账号一定可用。',
+      visionModelHint: '图片识别需要支持图片输入的模型；留空时会回退到文本模型。',
       apiKey: '',
       customKey: true,
       jsonMode: 'none',
@@ -198,6 +208,8 @@ function parseProviderEntry(raw, index, warnings) {
     visionModels,
     suggestedTextModels: normalizeModels(raw.suggestedTextModels),
     suggestedVisionModels: normalizeModels(raw.suggestedVisionModels),
+    textModelHint: trimmedString(raw.textModelHint, 160),
+    visionModelHint: trimmedString(raw.visionModelHint, 160),
     apiKey: trimmedString(raw.apiKey, 512),
     customKey: raw.customKey !== false,
     // 中转站默认不发送 response_format，管理员确认支持后再显式打开。
@@ -328,10 +340,15 @@ function publicProvider(provider, defaultProviderId) {
     protocol: provider.protocol,
     domain,
     basePath,
+    // 最终请求路径由 urls.mjs 的同一套拼接规则生成；只公开路径，不公开完整 Base URL。
+    chatPath: chatPathFor(provider),
+    modelsPath: modelsPathFor(provider),
     textModels: [...provider.textModels],
     visionModels: [...provider.visionModels],
     suggestedTextModels: [...provider.suggestedTextModels],
     suggestedVisionModels: [...provider.suggestedVisionModels],
+    textModelHint: provider.textModelHint ?? '',
+    visionModelHint: provider.visionModelHint ?? '',
     siteKey: Boolean(provider.apiKey),
     customKey: provider.customKey !== false,
     isDefault: provider.id === defaultProviderId,
