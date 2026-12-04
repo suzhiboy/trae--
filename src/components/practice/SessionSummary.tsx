@@ -3,8 +3,9 @@ import { Check, Clipboard, RotateCcw } from 'lucide-react';
 import { knowledgeNodes } from '../../data/knowledge';
 import { stemLatex } from '../../data/highSchool';
 import { findAnyQuestion } from '../../data/trial';
+import { resolveProbeReplies } from '../../engine/probe';
 import { rowsFromSessionReport } from '../../engine/teacher';
-import type { PracticeAttempt, SessionReport } from '../../types';
+import type { PracticeAttempt, ProbeReply, SessionReport } from '../../types';
 import LearningPath from '../LearningPath';
 import { MixedMath } from '../MathTex';
 import CsvExportBar from '../report/CsvExportBar';
@@ -18,6 +19,13 @@ const attemptStatus = {
   'process-error': '最终答案正确，但过程有错',
   unknown: '证据不足',
 } as const;
+
+const probeVerdictLabel: Record<ProbeReply['verdict'], string> = {
+  correct: '本次算对',
+  error: '本次有证据出错',
+  unclear: '无法复算，保留原话',
+  declined: '暂时不会',
+};
 
 /** 明细里同时保留最终答案与过程状态，避免把“答案对”误读成整题通过。 */
 function attemptStatusText(attempt: PracticeAttempt): string {
@@ -43,6 +51,26 @@ function verificationText(attempt: PracticeAttempt): string {
   }
   if (attempt.verification === 'pending') return '未完成变式';
   return '无需变式';
+}
+
+function attemptReplies(attempt: PracticeAttempt): ProbeReply[] {
+  return attempt.probeReplies?.length
+    ? resolveProbeReplies(attempt.questionId, attempt.probeReplies)
+    : [];
+}
+
+function firstSubmissionText(attempt: PracticeAttempt): string {
+  const first = attempt.submissions?.[0];
+  if (!first) return `最终答案：${attempt.finalAnswer}；步骤：${attempt.steps.filter((step) => step.trim()).join(' → ') || '未填写'}`;
+  return `最终答案：${first.finalAnswer}；步骤：${first.steps.filter((step) => step.trim()).join(' → ') || '未填写'}`;
+}
+
+function variantChoiceText(attempt: PracticeAttempt): string {
+  const choices = attempt.variantChoices ?? [];
+  if (choices.length === 0) return verificationText(attempt);
+  return choices
+    .map((choice, index) => `第 ${index + 1} 次选择 ${choice.optionId.toUpperCase()}（${choice.correct ? '答对' : '答错'}）`)
+    .join('；');
 }
 
 export function buildPlainTextReport(report: SessionReport, groupTitle: string): string {
@@ -71,13 +99,21 @@ export function buildPlainTextReport(report: SessionReport, groupTitle: string):
     }
     const status = attemptStatusText(attempt);
     lines.push(`状态：${status}；用时：${attempt.elapsedSeconds} 秒`);
+    lines.push(`首次作答：${firstSubmissionText(attempt)}`);
     lines.push(`最终答案：${attempt.finalAnswer}`);
     lines.push(`解题步骤：${attempt.steps.filter((step) => step.trim()).join(' → ') || '未填写'}`);
+    const replies = attemptReplies(attempt);
+    if (replies.length > 0) {
+      replies.forEach((reply) => {
+        lines.push(`第 ${reply.index} 次补答（${probeVerdictLabel[reply.verdict]}${reply.hintUsed ? '，作答前查看过提示' : ''}）：所答问题「${reply.question}」；学生原话「${reply.text}」；${reply.detail}`);
+      });
+    }
+    if (attempt.probeHintUsed) lines.push('提示：本次作答查看过提示。');
     if (attempt.diagnosis) {
       lines.push(`诊断：${attempt.diagnosis.reason}`);
       lines.push(`证据：${attempt.diagnosis.evidence}`);
     }
-    lines.push(`变式验证：${verificationText(attempt)}`, '');
+    lines.push(`变式验证：${variantChoiceText(attempt)}`, '');
   });
   return lines.join('\n');
 }
@@ -192,12 +228,56 @@ export default function SessionSummary({
       <div className="practice-summary__attempts" data-lenis-prevent>
         {report.attempts.map((attempt, index) => {
           const question = findAnyQuestion(attempt.questionId);
+          const replies = attemptReplies(attempt);
+          const first = attempt.submissions?.[0];
           return (
             <article key={`${attempt.questionId}-${index}`}>
               <span>{String(index + 1).padStart(2, '0')}</span>
               <div>
                 <h4><MixedMath text={question ? stemLatex[question.id] ?? question.stem : attempt.questionId} /></h4>
                 <p>{attempt.kind === 'answered' ? `答：${attempt.finalAnswer}` : attempt.kind === 'skipped' ? '已跳过' : '我不会'}</p>
+                {attempt.kind === 'answered' && (
+                  <details className="practice-evidence" data-testid={`practice-evidence-${index}`}>
+                    <summary>查看诊断依据</summary>
+                    <div className="practice-evidence__body">
+                      <section>
+                        <h5>首次作答</h5>
+                        <p>最终答案：{first?.finalAnswer ?? attempt.finalAnswer}</p>
+                        <p>步骤：{(first?.steps ?? attempt.steps).filter((step) => step.trim()).join(' → ') || '未填写'}</p>
+                        {attempt.submissions && attempt.submissions.length > 1 && (
+                          <small>之后又提交了 {attempt.submissions.length - 1} 次修改。</small>
+                        )}
+                      </section>
+                      <section>
+                        <h5>实际补答</h5>
+                        {replies.length === 0 ? (
+                          <p>本题没有补答。</p>
+                        ) : (
+                          <ol>
+                            {replies.map((reply) => (
+                              <li key={`${reply.index}-${reply.text}`}>
+                                <span>第 {reply.index} 次补答 · {probeVerdictLabel[reply.verdict]}{reply.hintUsed ? ' · 作答前查看过提示' : ''}</span>
+                                <small>所答问题：{reply.question}</small>
+                                <blockquote>{reply.text}</blockquote>
+                                <small>{reply.detail}</small>
+                              </li>
+                            ))}
+                          </ol>
+                        )}
+                        {attempt.probeHintUsed && <small>本次作答查看过提示。</small>}
+                      </section>
+                      <section>
+                        <h5>当前结论</h5>
+                        <p>{attempt.diagnosis?.reason ?? '未生成诊断'}</p>
+                        {attempt.diagnosis?.evidence && <small>{attempt.diagnosis.evidence}</small>}
+                      </section>
+                      <section>
+                        <h5>变式结果</h5>
+                        <p>{variantChoiceText(attempt)}</p>
+                      </section>
+                    </div>
+                  </details>
+                )}
               </div>
               <div>
                 <b>{attemptStatusText(attempt)}</b>
