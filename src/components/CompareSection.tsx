@@ -4,8 +4,11 @@ import { questions } from '../data/knowledge';
 import { stemLatex } from '../data/highSchool';
 import { questionRules } from '../data/practiceRules';
 import { diagnoseAttempt } from '../engine/attempt';
-import type { AttemptDiagnosis, ErrorPattern } from '../types';
+import { pendingProbeStage, resolveProbeReplies } from '../engine/probe';
+import { cleanStepLine } from '../engine/stepAnalysis';
+import type { AttemptDiagnosis, ErrorPattern, ProbeReplyInput } from '../types';
 import { MixedMath } from './MathTex';
+import ProbeCard from './practice/ProbeCard';
 import TextRoll from './TextRoll';
 
 const QUESTION_ID = 'function-negative-input';
@@ -184,6 +187,9 @@ export default function CompareSection() {
     yi: cloneDraft(demoDrafts.yi),
   });
   const [answerOnly, setAnswerOnly] = useState(false);
+  const [answerOnlyReplies, setAnswerOnlyReplies] = useState<ProbeReplyInput[]>([]);
+  const [answerOnlyEnded, setAnswerOnlyEnded] = useState(false);
+  const [answerOnlyHintUsed, setAnswerOnlyHintUsed] = useState(false);
 
   const edit = (side: Side, patch: Partial<Pick<DraftState, 'finalAnswer' | 'steps'>>) => {
     setDrafts((current) => ({ ...current, [side]: { ...current[side], ...patch, submitted: false } }));
@@ -194,10 +200,45 @@ export default function CompareSection() {
   const reset = () => {
     setDrafts({ jia: cloneDraft(demoDrafts.jia), yi: cloneDraft(demoDrafts.yi) });
     setAnswerOnly(false);
+    setAnswerOnlyReplies([]);
+    setAnswerOnlyEnded(false);
+    setAnswerOnlyHintUsed(false);
   };
+  // 首页演示与正式练习调用同一个判定入口；这里不写入任何试用记录。
   const answerOnlyDiagnosis = answerOnly
-    ? diagnoseAttempt({ questionId: QUESTION_ID, finalAnswer: '2', steps: [] })
+    ? diagnoseAttempt({
+      questionId: QUESTION_ID,
+      finalAnswer: '2',
+      steps: [],
+      probeReplies: answerOnlyReplies,
+      probeEnded: answerOnlyEnded,
+      probeHintUsed: answerOnlyHintUsed,
+    })
     : null;
+  const answerOnlyStage = answerOnly
+    ? pendingProbeStage(QUESTION_ID, answerOnlyReplies, answerOnlyEnded)
+    : null;
+  const answerOnlyResolved = answerOnly
+    ? resolveProbeReplies(QUESTION_ID, answerOnlyReplies)
+    : [];
+
+  const answerProbe = (text: string) => {
+    const stage = pendingProbeStage(QUESTION_ID, answerOnlyReplies, answerOnlyEnded);
+    if (!stage) return;
+    const duplicate = answerOnlyReplies.some(
+      (reply) => reply.stageId === stage.id && cleanStepLine(reply.text) === cleanStepLine(text),
+    );
+    if (duplicate) return;
+    setAnswerOnlyReplies((current) => [...current, {
+      questionId: QUESTION_ID,
+      index: current.length + 1,
+      attemptVersion: 1,
+      stageId: stage.id,
+      question: stage.question,
+      text,
+      hintUsed: answerOnlyHintUsed,
+    }]);
+  };
 
   return (
     <section className="compare section-shell" id="compare" data-testid="compare-section" aria-labelledby="compare-title">
@@ -241,7 +282,7 @@ export default function CompareSection() {
         <div className="compare-answer-only__lead">
           <span><FlaskConical aria-hidden="true" />对照实验</span>
           <h3>如果只填 2、不写步骤？</h3>
-          <p>系统不会挑一种原因硬猜，也不会标红任何一行。</p>
+          <p>系统不会挑一种原因硬猜，也不会标红任何一行。现在可以直接回答它提出的问题，看补答如何改变下一步。</p>
         </div>
         {!answerOnly ? (
           <button type="button" className="outline-button" onClick={() => setAnswerOnly(true)}>
@@ -249,15 +290,47 @@ export default function CompareSection() {
           </button>
         ) : answerOnlyDiagnosis && (
           <div className="compare-answer-only__result" data-testid="compare-answer-only-result">
-            <span>证据不足 / NEED MORE EVIDENCE</span>
+            <span>
+              {answerOnlyDiagnosis.status === 'diagnosed'
+                ? '补答已核验 / DIAGNOSED'
+                : '证据不足 / NEED MORE EVIDENCE'}
+            </span>
+            <p>{answerOnlyDiagnosis.reason}</p>
             <p>{answerOnlyDiagnosis.evidence}</p>
+            {answerOnlyDiagnosis.probeQuote && (
+              <blockquote className="compare-probe-quote">
+                <span>第 {answerOnlyDiagnosis.probeQuote.index} 次补答 · 学生原话</span>
+                {answerOnlyDiagnosis.probeQuote.text}
+              </blockquote>
+            )}
             <PatternList ids={answerOnlyDiagnosis.alternativePatternIds} />
-            {answerOnlyDiagnosis.probe && (
-              <div className="compare-probe">
-                <span>先用一个问题区分</span>
-                <p>{answerOnlyDiagnosis.probe}</p>
+            {answerOnlyDiagnosis.correctedStep && (
+              <div className="compare-next">
+                <span>下一步</span>
+                <p>{answerOnlyDiagnosis.correctedStep}</p>
               </div>
             )}
+            <ProbeCard
+              stage={answerOnlyStage}
+              replies={answerOnlyResolved}
+              hintUsed={answerOnlyHintUsed}
+              onAnswer={answerProbe}
+              onEnd={() => setAnswerOnlyEnded(true)}
+              onShowHint={() => setAnswerOnlyHintUsed(true)}
+              idPrefix="compare"
+            />
+            <button
+              type="button"
+              className="practice-text-button"
+              data-testid="compare-answer-only-reset"
+              onClick={() => {
+                setAnswerOnlyReplies([]);
+                setAnswerOnlyEnded(false);
+                setAnswerOnlyHintUsed(false);
+              }}
+            >
+              <RotateCcw aria-hidden="true" />重置这次追问
+            </button>
           </div>
         )}
       </div>

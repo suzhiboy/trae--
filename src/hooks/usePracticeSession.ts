@@ -4,14 +4,19 @@ import { getPracticeGroup, type PracticeGroup } from '../data/practiceGroups';
 import { getQuestionRule } from '../data/practiceRules';
 import { TRIAL_QUESTION_IDS } from '../data/trial';
 import { diagnoseAttempt } from '../engine/attempt';
+import { pendingProbeStage, resolveProbeReplies } from '../engine/probe';
 import { summarizeSession } from '../engine/session';
+import { cleanStepLine } from '../engine/stepAnalysis';
 import { activeAiRequest, useAiSettings } from '../services/aiCredential';
 import { fetchAiDiagnosis } from '../services/aiDiagnosis';
 import { aiFallbackQuestion } from './trialSession';
 import type {
   AttemptDiagnosis,
   PracticeAttempt,
+  PracticeSubmission,
+  ProbeReplyInput,
   SessionReport,
+  VariantChoice,
   VerificationStatus,
 } from '../types';
 
@@ -30,6 +35,18 @@ export interface PracticeDraft {
   verification: VerificationStatus;
   selectedVariantOptionId: string | null;
   variantAttempts: number;
+  /** 第几次提交（作答版本），从 1 起。 */
+  attemptVersion: number;
+  /** 每次提交的学生输入快照；第一项是首次作答。 */
+  submissions: PracticeSubmission[];
+  /** 学生对追问的补答原文；旧作答版本的补答保留但不再参与当前结论。 */
+  probeReplies: ProbeReplyInput[];
+  /** 学生是否已主动结束追问。 */
+  probeEnded: boolean;
+  /** 本题是否查看过提示。 */
+  probeHintUsed: boolean;
+  /** 变式的每一次真实选择；第一项是首次独立选择。 */
+  variantChoices: VariantChoice[];
 }
 
 export interface PracticeSessionState {
@@ -58,6 +75,9 @@ export type PracticeAction =
   | { type: 'ADD_STEP'; index: number }
   | { type: 'REMOVE_STEP'; index: number }
   | { type: 'SUBMIT' }
+  | { type: 'ANSWER_PROBE'; text: string }
+  | { type: 'END_PROBE' }
+  | { type: 'SHOW_PROBE_HINT' }
   | { type: 'OPEN_VARIANT' }
   | { type: 'SELECT_VARIANT'; optionId: string }
   | { type: 'NEXT' }
@@ -99,7 +119,29 @@ function createDraft(questionId: string): PracticeDraft {
     verification: 'not-required',
     selectedVariantOptionId: null,
     variantAttempts: 0,
+    attemptVersion: 0,
+    submissions: [],
+    probeReplies: [],
+    probeEnded: false,
+    probeHintUsed: false,
+    variantChoices: [],
   };
+}
+
+/** 只有当前作答版本的补答参与当前结论；改稿后旧补答保留在记录里但不再生效。 */
+export function activeProbeReplies(draft: PracticeDraft): ProbeReplyInput[] {
+  return draft.probeReplies.filter((reply) => reply.attemptVersion === draft.attemptVersion);
+}
+
+function diagnoseDraft(draft: PracticeDraft): AttemptDiagnosis {
+  return diagnoseAttempt({
+    questionId: draft.questionId,
+    finalAnswer: draft.finalAnswer,
+    steps: draft.steps,
+    probeReplies: activeProbeReplies(draft),
+    probeEnded: draft.probeEnded,
+    probeHintUsed: draft.probeHintUsed,
+  });
 }
 
 function validQuestionList(value: unknown): value is string[] {
@@ -141,6 +183,7 @@ function replaceCurrentDraft(
   return { ...state, drafts, announcement };
 }
 
+/** 改稿后撤销旧待答问题、诊断和变式结果；首次作答与补答原文仍留在提交记录里。 */
 function clearDraftConclusion(draft: PracticeDraft): PracticeDraft {
   return {
     ...draft,
@@ -148,6 +191,8 @@ function clearDraftConclusion(draft: PracticeDraft): PracticeDraft {
     verification: 'not-required',
     selectedVariantOptionId: null,
     variantAttempts: 0,
+    variantChoices: [],
+    probeEnded: false,
   };
 }
 
@@ -157,7 +202,7 @@ function editDraft(state: PracticeSessionState, draft: PracticeDraft): PracticeS
     ...replaceCurrentDraft(state, clearDraftConclusion(draft)),
     phase: 'answering',
     report: null,
-    announcement: hadConclusion ? '作答内容已修改，原诊断和变式结果已清除，请重新提交。' : state.announcement,
+    announcement: hadConclusion ? '作答内容已修改，原诊断、待答追问和变式结果已清除，请重新提交。' : state.announcement,
   };
 }
 
@@ -177,6 +222,10 @@ function toAnsweredAttempt(draft: PracticeDraft): PracticeAttempt {
     verification: draft.verification,
     selectedVariantOptionId: draft.selectedVariantOptionId,
     variantAttempts: draft.variantAttempts,
+    submissions: draft.submissions.map((submission) => ({ ...submission, steps: [...submission.steps] })),
+    probeReplies: draft.probeReplies.map((reply) => ({ ...reply })),
+    probeHintUsed: draft.probeHintUsed,
+    variantChoices: draft.variantChoices.map((choice) => ({ ...choice })),
   };
 }
 
@@ -191,6 +240,10 @@ function inactiveAttempt(draft: PracticeDraft, kind: 'skipped' | 'unanswered'): 
     verification: 'not-required',
     selectedVariantOptionId: null,
     variantAttempts: 0,
+    submissions: [],
+    probeReplies: [],
+    probeHintUsed: false,
+    variantChoices: [],
   };
 }
 
@@ -261,19 +314,35 @@ export function practiceReducer(
     case 'SUBMIT': {
       const draft = currentDraft(state);
       if (!draft || state.phase !== 'answering' || !draft.finalAnswer.trim()) return state;
-      const diagnosis = diagnoseAttempt({
-        questionId: draft.questionId,
-        finalAnswer: draft.finalAnswer,
-        steps: draft.steps,
-      });
-      const nextDraft = {
+      // 同一份输入重复提交不重复计数，也不产生新的作答版本。
+      const last = draft.submissions[draft.submissions.length - 1];
+      const sameInput = !!last
+        && last.finalAnswer === draft.finalAnswer
+        && JSON.stringify(last.steps) === JSON.stringify(draft.steps);
+      const attemptVersion = sameInput ? draft.attemptVersion : draft.attemptVersion + 1;
+      const submissions = sameInput
+        ? draft.submissions
+        : [...draft.submissions, {
+          attemptVersion,
+          finalAnswer: draft.finalAnswer,
+          steps: [...draft.steps],
+        }];
+      const nextDraft: PracticeDraft = {
         ...draft,
-        diagnosis,
-        verification: verificationFor(diagnosis),
+        attemptVersion,
+        submissions,
+        probeEnded: sameInput ? draft.probeEnded : false,
         selectedVariantOptionId: null,
+        variantAttempts: 0,
+        variantChoices: [],
       };
+      const diagnosis = diagnoseDraft(nextDraft);
       return {
-        ...replaceCurrentDraft(state, nextDraft),
+        ...replaceCurrentDraft(state, {
+          ...nextDraft,
+          diagnosis,
+          verification: verificationFor(diagnosis),
+        }),
         phase: 'diagnosed',
         announcement: diagnosis.status === 'correct'
           ? '答案正确。'
@@ -282,9 +351,85 @@ export function practiceReducer(
             : diagnosis.status === 'unknown'
               ? diagnosis.isCorrect
                 ? '最终答案正确，但仍有步骤尚未核验。'
-                : '证据不足，暂时无法准确判断错因。'
+                : diagnosis.probeQuestion
+                  ? '证据不足，请先回答诊断卡上的追问。'
+                  : '证据不足，暂时无法准确判断错因。'
               : '已生成错因诊断，请查看证据与改正建议。',
       };
+    }
+
+    case 'ANSWER_PROBE': {
+      const draft = currentDraft(state);
+      if (!draft || !draft.diagnosis || state.phase !== 'diagnosed') return state;
+      const stage = pendingProbeStage(draft.questionId, activeProbeReplies(draft), draft.probeEnded);
+      if (!stage) return state;
+      const text = action.text.trim();
+      if (!text) return state;
+      // 同一问题、同一原文不重复计数。
+      const duplicate = activeProbeReplies(draft).some(
+        (reply) => reply.stageId === stage.id && cleanStepLine(reply.text) === cleanStepLine(text),
+      );
+      if (duplicate) {
+        return { ...state, announcement: '这份补答已经记录过，不重复计数。' };
+      }
+
+      const probeReplies: ProbeReplyInput[] = [...draft.probeReplies, {
+        questionId: draft.questionId,
+        index: draft.probeReplies.length + 1,
+        attemptVersion: draft.attemptVersion,
+        stageId: stage.id,
+        question: stage.question,
+        text,
+        hintUsed: draft.probeHintUsed,
+      }];
+      const nextDraft: PracticeDraft = { ...draft, probeReplies };
+      const diagnosis = diagnoseDraft(nextDraft);
+      // 错因变化后旧变式结果不再适用；错因不变时保留已做的变式记录。
+      const patternChanged = diagnosis.matchedPatternId !== draft.diagnosis.matchedPatternId;
+      const verdict = resolveProbeReplies(draft.questionId, activeProbeReplies(nextDraft)).at(-1)?.verdict;
+      return {
+        ...replaceCurrentDraft(state, {
+          ...nextDraft,
+          diagnosis,
+          verification: verificationFor(diagnosis),
+          ...(patternChanged
+            ? { selectedVariantOptionId: null, variantAttempts: 0, variantChoices: [] }
+            : {}),
+        }),
+        phase: patternChanged ? 'diagnosed' : state.phase,
+        announcement: verdict === 'error'
+          ? '补答已核验：已定位错因，可以用变式验证。'
+          : verdict === 'correct'
+            ? diagnosis.probeQuestion
+              ? '本次补答算对，请继续回答下一个问题。'
+              : '本次补答算对。'
+            : verdict === 'declined'
+              ? '已记录；证据仍不足，可以继续补写或结束追问。'
+              : '已保留原话；请补写成等式，或结束追问。',
+      };
+    }
+
+    case 'END_PROBE': {
+      const draft = currentDraft(state);
+      if (!draft || !draft.diagnosis || state.phase !== 'diagnosed') return state;
+      const nextDraft: PracticeDraft = { ...draft, probeEnded: true };
+      const diagnosis = diagnoseDraft(nextDraft);
+      return replaceCurrentDraft(
+        state,
+        { ...nextDraft, diagnosis, verification: verificationFor(diagnosis) },
+        '追问已结束；当前结论只依据已有证据。',
+      );
+    }
+
+    case 'SHOW_PROBE_HINT': {
+      const draft = currentDraft(state);
+      if (!draft || !draft.diagnosis || state.phase !== 'diagnosed') return state;
+      if (draft.probeHintUsed) return state;
+      return replaceCurrentDraft(
+        state,
+        { ...draft, probeHintUsed: true },
+        '已显示提示；报告会如实记录本次作答查看过提示。',
+      );
     }
 
     case 'OPEN_VARIANT': {
@@ -316,6 +461,7 @@ export function practiceReducer(
           verification: corrected ? 'corrected' : 'needs-review',
           selectedVariantOptionId: option.id,
           variantAttempts: draft.variantAttempts + 1,
+          variantChoices: [...draft.variantChoices, { optionId: option.id, correct: corrected }],
         },
         corrected
           ? draft.variantAttempts === 0
@@ -360,8 +506,9 @@ export function practiceReducer(
       const draft = currentDraft(state);
       if (!draft || state.phase !== 'diagnosed') return state;
       if (draft.questionId !== action.questionId || draft.finalAnswer !== action.finalAnswer) return state;
-      // 只补充规则无法判断的结论；规则已命中或已被修改时丢弃迟到的 AI 结果。
+      // 只补充规则无法判断的结论；规则已命中、已被修改或已有补答证据时丢弃迟到的 AI 结果。
       if (!draft.diagnosis || draft.diagnosis.status !== 'unknown' || draft.diagnosis.source !== 'rules') return state;
+      if (activeProbeReplies(draft).length > 0) return state;
       return {
         ...replaceCurrentDraft(
           state,
@@ -399,6 +546,54 @@ function verificationFromSelection(
   return pattern.variant.correctOptionId === optionId ? 'corrected' : 'needs-review';
 }
 
+function sanitizeProbeReplies(value: unknown, questionId: string): ProbeReplyInput[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item, position): ProbeReplyInput[] => {
+    if (!isRecord(item) || typeof item.text !== 'string' || typeof item.stageId !== 'string') return [];
+    return [{
+      questionId,
+      index: typeof item.index === 'number' && Number.isInteger(item.index) && item.index > 0
+        ? item.index
+        : position + 1,
+      attemptVersion: typeof item.attemptVersion === 'number' && Number.isInteger(item.attemptVersion)
+        ? item.attemptVersion
+        : 0,
+      stageId: item.stageId,
+      question: typeof item.question === 'string' ? item.question : '',
+      text: item.text,
+      hintUsed: item.hintUsed === true,
+    }];
+  });
+}
+
+function sanitizeSubmissions(value: unknown): PracticeSubmission[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item, position): PracticeSubmission[] => {
+    if (!isRecord(item) || typeof item.finalAnswer !== 'string' || !Array.isArray(item.steps)) return [];
+    if (!item.steps.every((step) => typeof step === 'string')) return [];
+    return [{
+      attemptVersion: typeof item.attemptVersion === 'number' && Number.isInteger(item.attemptVersion)
+        ? item.attemptVersion
+        : position + 1,
+      finalAnswer: item.finalAnswer,
+      steps: [...item.steps],
+    }];
+  });
+}
+
+function sanitizeVariantChoices(value: unknown, questionId: string, diagnosis: AttemptDiagnosis | null): VariantChoice[] {
+  if (!Array.isArray(value) || !diagnosis?.matchedPatternId) return [];
+  const pattern = getQuestionRule(questionId)?.errorPatterns.find(
+    (item) => item.id === diagnosis.matchedPatternId,
+  );
+  if (!pattern) return [];
+  return value.flatMap((item): VariantChoice[] => {
+    if (!isRecord(item) || typeof item.optionId !== 'string') return [];
+    if (!pattern.variant.options.some((option) => option.id === item.optionId)) return [];
+    return [{ optionId: item.optionId, correct: pattern.variant.correctOptionId === item.optionId }];
+  });
+}
+
 function sanitizeDraft(value: unknown, expectedQuestionId: string): PracticeDraft | null {
   if (!isRecord(value) || value.questionId !== expectedQuestionId) return null;
   if (typeof value.finalAnswer !== 'string' || !Array.isArray(value.steps)) return null;
@@ -406,9 +601,30 @@ function sanitizeDraft(value: unknown, expectedQuestionId: string): PracticeDraf
   if (typeof value.elapsedSeconds !== 'number' || !Number.isFinite(value.elapsedSeconds) || value.elapsedSeconds < 0) return null;
   if (value.diagnosis !== null && !isRecord(value.diagnosis)) return null;
 
-  const diagnosis = value.diagnosis === null
-    ? null
-    : diagnoseAttempt({ questionId: expectedQuestionId, finalAnswer: value.finalAnswer, steps: value.steps });
+  // 旧记录缺少新字段时按缺省处理；结论仍由引擎按当前输入与补答重新核验。
+  const submissions = sanitizeSubmissions(value.submissions);
+  const probeReplies = sanitizeProbeReplies(value.probeReplies, expectedQuestionId);
+  const attemptVersion = typeof value.attemptVersion === 'number' && Number.isInteger(value.attemptVersion)
+    && value.attemptVersion >= 0
+    ? value.attemptVersion
+    : submissions[submissions.length - 1]?.attemptVersion ?? 0;
+  const base: PracticeDraft = {
+    questionId: expectedQuestionId,
+    finalAnswer: value.finalAnswer,
+    steps: [...value.steps],
+    elapsedSeconds: Math.floor(value.elapsedSeconds),
+    diagnosis: null,
+    verification: 'not-required',
+    selectedVariantOptionId: null,
+    variantAttempts: 0,
+    attemptVersion,
+    submissions,
+    probeReplies,
+    probeEnded: value.probeEnded === true,
+    probeHintUsed: value.probeHintUsed === true,
+    variantChoices: [],
+  };
+  const diagnosis = value.diagnosis === null ? null : diagnoseDraft(base);
   const selected = diagnosis ? selectedOptionId(diagnosis, expectedQuestionId, value.selectedVariantOptionId) : null;
   const restoredAttempts = typeof value.variantAttempts === 'number'
     && Number.isFinite(value.variantAttempts)
@@ -419,14 +635,12 @@ function sanitizeDraft(value: unknown, expectedQuestionId: string): PracticeDraf
       : 0;
 
   return {
-    questionId: expectedQuestionId,
-    finalAnswer: value.finalAnswer,
-    steps: [...value.steps],
-    elapsedSeconds: Math.floor(value.elapsedSeconds),
+    ...base,
     diagnosis,
     verification: diagnosis ? verificationFromSelection(diagnosis, expectedQuestionId, selected) : 'not-required',
     selectedVariantOptionId: selected,
     variantAttempts: restoredAttempts,
+    variantChoices: sanitizeVariantChoices(value.variantChoices, expectedQuestionId, diagnosis),
   };
 }
 
@@ -446,6 +660,10 @@ function sanitizeAttempt(value: unknown): PracticeAttempt | null {
       verification: 'not-required',
       selectedVariantOptionId: null,
       variantAttempts: 0,
+      submissions: [],
+      probeReplies: [],
+      probeHintUsed: false,
+      variantChoices: [],
     };
   }
 

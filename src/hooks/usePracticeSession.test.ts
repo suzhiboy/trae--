@@ -169,3 +169,156 @@ describe('practiceReducer 的会话报告与错题重练', () => {
     expect(parseActiveSession('{not-json')).toBeNull();
   });
 });
+
+describe('practiceReducer 的追问补答', () => {
+  function submitAnswerOnly(): PracticeSessionState {
+    let state = practiceReducer(startFunctionGroup(), { type: 'EDIT_ANSWER', value: '2' });
+    state = practiceReducer(state, { type: 'SUBMIT' });
+    return state;
+  }
+
+  it('只答 2 时给出可回答的追问，补答 A 后定位错因并开放变式', () => {
+    let state = submitAnswerOnly();
+    expect(state.drafts[0].diagnosis?.probeQuestion).toContain('-2x');
+    expect(state.drafts[0].diagnosis?.probeStageId).toBe('linear-term');
+
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '-2×(-1)=-2' });
+    expect(state.drafts[0].diagnosis).toMatchObject({
+      status: 'diagnosed',
+      matchedPatternId: 'negative-linear-term-sign',
+      firstWrongStepIndex: null,
+      stepQuote: null,
+    });
+    expect(state.drafts[0].diagnosis?.evidence).toContain('第 1 次补答');
+    expect(state.drafts[0].verification).toBe('pending');
+    expect(state.drafts[0].probeReplies).toHaveLength(1);
+
+    state = practiceReducer(state, { type: 'OPEN_VARIANT' });
+    expect(state.phase).toBe('verifying');
+  });
+
+  it('补答 B 算对后继续追问求和，写错后定位加法错因', () => {
+    let state = submitAnswerOnly();
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '-2×(-1)=+2' });
+    expect(state.drafts[0].diagnosis?.status).toBe('unknown');
+    expect(state.drafts[0].diagnosis?.probeStageId).toBe('final-sum');
+
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '1+2+3=2' });
+    expect(state.drafts[0].diagnosis).toMatchObject({
+      status: 'diagnosed',
+      matchedPatternId: 'final-addition-error',
+      firstWrongStepIndex: null,
+    });
+    expect(state.drafts[0].diagnosis?.evidence).toContain('第 2 次补答');
+    expect(state.drafts[0].probeReplies).toHaveLength(2);
+  });
+
+  it('同一份补答提交两次不重复计数', () => {
+    let state = submitAnswerOnly();
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '我不确定' });
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '我不确定' });
+
+    expect(state.drafts[0].probeReplies).toHaveLength(1);
+    expect(state.announcement).toContain('不重复计数');
+
+    // 已定位错因后没有待答问题，再提交同一句也不会新增记录。
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '-2×(-1)=-2' });
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '-2×(-1)=-2' });
+    expect(state.drafts[0].probeReplies).toHaveLength(2);
+  });
+
+  it('写“不确定”保持证据不足，可继续补写也可结束', () => {
+    let state = submitAnswerOnly();
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '我不确定' });
+    expect(state.drafts[0].diagnosis?.status).toBe('unknown');
+    expect(state.drafts[0].diagnosis?.weakNodeIds).toEqual([]);
+    expect(state.drafts[0].diagnosis?.probeQuestion).toContain('-2x');
+
+    state = practiceReducer(state, { type: 'END_PROBE' });
+    expect(state.drafts[0].diagnosis?.probeQuestion).toBeNull();
+    expect(state.drafts[0].probeEnded).toBe(true);
+  });
+
+  it('改稿后撤销待答追问与旧诊断，重新提交按新输入诊断，首次作答仍保留', () => {
+    let state = submitAnswerOnly();
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '-2×(-1)=-2' });
+    state = practiceReducer(state, { type: 'EDIT_ANSWER', value: '6' });
+    state = practiceReducer(state, { type: 'EDIT_STEP', index: 0, value: 'f(-1)=1+2+3=6' });
+
+    expect(state.phase).toBe('answering');
+    expect(state.drafts[0].diagnosis).toBeNull();
+    expect(state.drafts[0].probeEnded).toBe(false);
+
+    state = practiceReducer(state, { type: 'SUBMIT' });
+    expect(state.drafts[0].diagnosis?.status).toBe('correct');
+    expect(state.drafts[0].attemptVersion).toBe(2);
+    expect(state.drafts[0].submissions).toHaveLength(2);
+    expect(state.drafts[0].submissions[0]).toMatchObject({ finalAnswer: '2', steps: [''] });
+    // 旧版本的补答保留在记录里，但不再参与当前结论。
+    expect(state.drafts[0].probeReplies).toHaveLength(1);
+    expect(state.drafts[0].diagnosis?.probeQuestion).toBeUndefined();
+  });
+
+  it('同一份输入重复提交不产生新的作答版本', () => {
+    let state = submitAnswerOnly();
+    const before = state.drafts[0].attemptVersion;
+    state = practiceReducer(state, { type: 'EDIT_ANSWER', value: '2' });
+    state = practiceReducer(state, { type: 'SUBMIT' });
+
+    expect(state.drafts[0].attemptVersion).toBe(before);
+    expect(state.drafts[0].submissions).toHaveLength(1);
+  });
+
+  it('查看提示会被记录，报告可回看首次作答、补答原文与变式的每次选择', () => {
+    let state = submitAnswerOnly();
+    state = practiceReducer(state, { type: 'SHOW_PROBE_HINT' });
+    expect(state.drafts[0].probeHintUsed).toBe(true);
+
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '-2×(-1)=-2' });
+    expect(state.drafts[0].probeReplies[0].hintUsed).toBe(true);
+
+    state = practiceReducer(state, { type: 'OPEN_VARIANT' });
+    state = practiceReducer(state, { type: 'SELECT_VARIANT', optionId: 'a' });
+    state = practiceReducer(state, { type: 'SELECT_VARIANT', optionId: 'c' });
+    expect(state.drafts[0].variantChoices).toEqual([
+      { optionId: 'a', correct: false },
+      { optionId: 'c', correct: true },
+    ]);
+    expect(state.drafts[0].verification).toBe('corrected');
+
+    state = practiceReducer(state, { type: 'NEXT' });
+    const attempt = state.attempts[0];
+    expect(attempt.submissions?.[0]).toMatchObject({ finalAnswer: '2' });
+    expect(attempt.probeReplies?.[0]).toMatchObject({ text: '-2×(-1)=-2', hintUsed: true });
+    expect(attempt.probeHintUsed).toBe(true);
+    expect(attempt.variantChoices).toHaveLength(2);
+  });
+
+  it('恢复会话时保留补答、提交记录与变式选择', () => {
+    let state = submitAnswerOnly();
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '-2×(-1)=-2' });
+    state = practiceReducer(state, { type: 'OPEN_VARIANT' });
+    state = practiceReducer(state, { type: 'SELECT_VARIANT', optionId: 'c' });
+
+    const restored = parseActiveSession(JSON.stringify(state));
+    expect(restored?.drafts[0].probeReplies).toHaveLength(1);
+    expect(restored?.drafts[0].submissions).toHaveLength(1);
+    expect(restored?.drafts[0].variantChoices).toEqual([{ optionId: 'c', correct: true }]);
+    expect(restored?.drafts[0].diagnosis?.matchedPatternId).toBe('negative-linear-term-sign');
+  });
+
+  it('迟到的 AI 结果不能覆盖已有补答证据', () => {
+    let state = submitAnswerOnly();
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '我不确定' });
+    const before = state.drafts[0].diagnosis;
+
+    state = practiceReducer(state, {
+      type: 'APPLY_AI',
+      questionId: 'function-negative-input',
+      finalAnswer: '2',
+      diagnosis: { ...before!, source: 'ai', reason: 'AI 推断' },
+    });
+
+    expect(state.drafts[0].diagnosis?.source).toBe('rules');
+  });
+});

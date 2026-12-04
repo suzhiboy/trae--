@@ -1,9 +1,11 @@
 import { AlertTriangle, CheckCircle2, FileSearch, Fingerprint, ShieldQuestion } from 'lucide-react';
 import { knowledgeNodes } from '../../data/knowledge';
 import { getQuestionRule } from '../../data/practiceRules';
-import type { PracticeDraft, PracticeAction } from '../../hooks/usePracticeSession';
+import { pendingProbeStage, resolveProbeReplies } from '../../engine/probe';
+import { activeProbeReplies, type PracticeDraft, type PracticeAction } from '../../hooks/usePracticeSession';
 import type { ErrorPattern, Question } from '../../types';
 import type { Dispatch } from 'react';
+import ProbeCard from './ProbeCard';
 import VariantCheck from './VariantCheck';
 
 const statusCopy = {
@@ -78,6 +80,9 @@ export default function DiagnosisPanel({
         ? '这一步需要核对'
         : '这一步是对的，但还差最后一步'
       : '';
+  const activeReplies = activeProbeReplies(draft);
+  const probeStage = pendingProbeStage(question.id, activeReplies, draft.probeEnded);
+  const probeReplies = resolveProbeReplies(question.id, activeReplies);
 
   return (
     <aside className={`practice-diagnosis is-${diagnosis.status}`} aria-labelledby="practice-diagnosis-title" aria-live="polite">
@@ -109,6 +114,13 @@ export default function DiagnosisPanel({
         </DiagnosisLine>
       )}
 
+      {diagnosis.probeQuote && (
+        <DiagnosisLine title="支撑结论的补答原话" className="is-quote">
+          <blockquote className="practice-step-quote">{diagnosis.probeQuote.text}</blockquote>
+          <small>第 {diagnosis.probeQuote.index} 次补答 · 学生原话（不是草稿行号）</small>
+        </DiagnosisLine>
+      )}
+
       <DiagnosisLine title="诊断结论">
         <p>{diagnosis.reason}</p>
       </DiagnosisLine>
@@ -134,11 +146,21 @@ export default function DiagnosisPanel({
         </DiagnosisLine>
       )}
 
-      {diagnosis.probe && (
+      {diagnosis.probe && !probeStage && probeReplies.length === 0 && (
         <DiagnosisLine title={alternatives.length > 0 ? '先用一个问题区分' : '可进一步确认'} className="is-probe">
           <p><ShieldQuestion aria-hidden="true" />{diagnosis.probe}</p>
         </DiagnosisLine>
       )}
+
+      <ProbeCard
+        stage={probeStage}
+        replies={probeReplies}
+        hintUsed={draft.probeHintUsed}
+        onAnswer={(text) => dispatch({ type: 'ANSWER_PROBE', text })}
+        onEnd={() => dispatch({ type: 'END_PROBE' })}
+        onShowHint={() => dispatch({ type: 'SHOW_PROBE_HINT' })}
+        idPrefix="practice"
+      />
 
       {diagnosis.weakNodeIds.length > 0 && (
         <DiagnosisLine title="疑似薄弱点">
