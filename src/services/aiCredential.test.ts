@@ -15,6 +15,8 @@ import {
   markAiInvalid,
   recordAiFailure,
   recordAiSuccess,
+  recordAiTextCheck,
+  recordAiVisionCheck,
   resetAiSettings,
   selectAiMode,
   selectAiProvider,
@@ -342,5 +344,79 @@ describe('多供应商设置状态', () => {
       credentialMode: 'site',
       providerId: 'site',
     });
+  });
+});
+
+describe('文本与图片分别验证', () => {
+  beforeEach(() => {
+    resetAiSettings();
+    syncAiProviders(providers, 'site');
+    selectAiMode('custom');
+    selectAiProvider(providers[1]);
+    editAiKey('sk-test');
+    enableAiKey();
+  });
+
+  it('文本通过不会顺带声明图片识别可用', () => {
+    const credential = activeAiRequest()!;
+    recordAiTextCheck(credential, { ok: true, model: 'deepseek-chat', latencyMs: 42 });
+
+    expect(getAiSettings().textCheck).toMatchObject({
+      status: 'passed',
+      model: 'deepseek-chat',
+      latencyMs: 42,
+    });
+    expect(getAiSettings().visionCheck.status).toBe('untested');
+  });
+
+  it('只有当前配置实际识别成功才把图片标为通过', () => {
+    const credential = activeAiRequest()!;
+    recordAiTextCheck(credential, { ok: true, model: 'deepseek-chat' });
+    recordAiVisionCheck(credential, { ok: false, model: 'deepseek-chat', message: '当前模型拒绝了图片输入' });
+
+    expect(getAiSettings().textCheck.status).toBe('passed');
+    expect(getAiSettings().visionCheck).toMatchObject({
+      status: 'failed',
+      message: '当前模型拒绝了图片输入',
+    });
+
+    recordAiVisionCheck(credential, { ok: true, model: 'vision-model' });
+    expect(getAiSettings().visionCheck.status).toBe('passed');
+  });
+
+  it('改模型或重填 Key 会让已记录的验证结果立即失效', () => {
+    const credential = activeAiRequest()!;
+    recordAiTextCheck(credential, { ok: true, model: 'deepseek-chat' });
+    recordAiVisionCheck(credential, { ok: true, model: 'vision-model' });
+    expect(getAiSettings().textCheck.status).toBe('passed');
+
+    editAiModel('deepseek-reasoner');
+    expect(getAiSettings().textCheck.status).toBe('untested');
+    expect(getAiSettings().visionCheck.status).toBe('untested');
+
+    editAiKey('sk-test');
+    enableAiKey();
+    recordAiTextCheck(activeAiRequest()!, { ok: true, model: 'deepseek-reasoner' });
+    expect(getAiSettings().textCheck.status).toBe('passed');
+
+    editAiKey('sk-other');
+    expect(getAiSettings().textCheck.status).toBe('untested');
+  });
+
+  it('切换供应商后迟到的回包不会把新供应商标成通过', () => {
+    const stale = activeAiRequest()!;
+    selectAiProvider(providers[2]);
+
+    recordAiTextCheck(stale, { ok: true, model: 'deepseek-chat' });
+    recordAiVisionCheck(stale, { ok: true, model: 'vision-model' });
+
+    expect(getAiSettings().providerId).toBe('claude');
+    expect(getAiSettings().textCheck.status).toBe('untested');
+    expect(getAiSettings().visionCheck.status).toBe('untested');
+  });
+
+  it('没有 revision 的旧调用不会写入验证结果', () => {
+    recordAiTextCheck({ mode: 'custom', apiKey: 'sk-test' }, { ok: true, model: 'deepseek-chat' });
+    expect(getAiSettings().textCheck.status).toBe('untested');
   });
 });

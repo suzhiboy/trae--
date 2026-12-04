@@ -14,6 +14,15 @@ import type {
 
 export type AiSettingsStatus = 'idle' | 'connected' | 'invalid' | 'error';
 
+/** 文本与图片分别记录的验证结果；任何设置变化都会让它失效。 */
+export interface AiCapabilityCheck {
+  status: 'untested' | 'passed' | 'failed';
+  providerId: string;
+  model: string;
+  latencyMs: number | null;
+  message: string;
+}
+
 export interface AiSettingsState {
   mode: AiCredentialMode;
   providerId: string;
@@ -24,6 +33,12 @@ export interface AiSettingsState {
   status: AiSettingsStatus;
   statusMessage: string;
   revision: number;
+  textCheck: AiCapabilityCheck;
+  visionCheck: AiCapabilityCheck;
+}
+
+function untestedCheck(): AiCapabilityCheck {
+  return { status: 'untested', providerId: '', model: '', latencyMs: null, message: '' };
 }
 
 export const initialAiSettingsState: AiSettingsState = {
@@ -36,6 +51,8 @@ export const initialAiSettingsState: AiSettingsState = {
   status: 'idle',
   statusMessage: '',
   revision: 0,
+  textCheck: untestedCheck(),
+  visionCheck: untestedCheck(),
 };
 
 let state: AiSettingsState = initialAiSettingsState;
@@ -47,7 +64,14 @@ function setState(next: AiSettingsState): void {
 }
 
 function update(patch: Partial<Omit<AiSettingsState, 'revision'>>): void {
-  setState({ ...state, ...patch, revision: state.revision + 1 });
+  // 任何设置变化都会让已记录的文本/图片验证结果失效。
+  setState({
+    ...state,
+    textCheck: untestedCheck(),
+    visionCheck: untestedCheck(),
+    ...patch,
+    revision: state.revision + 1,
+  });
 }
 
 export function subscribeAiSettings(listener: () => void): () => void {
@@ -182,6 +206,50 @@ export function recordAiFailure(
   markAiError(message);
 }
 
+export interface AiCapabilityResult {
+  ok: boolean;
+  providerId?: string;
+  model?: string;
+  latencyMs?: number;
+  message?: string;
+}
+
+function recordCapabilityCheck(
+  credential: AiCredential | AiRequestCredential,
+  result: AiCapabilityResult,
+  field: 'textCheck' | 'visionCheck',
+): void {
+  // 迟到的回包不能把当前设置标成通过：revision 或供应商已变就丢弃。
+  // 验证结果必须绑定 revision，没有 revision 的旧式凭证不写入。
+  if (credential.revision === undefined || !matchesCurrent(credential)) return;
+  setState({
+    ...state,
+    [field]: {
+      status: result.ok ? 'passed' : 'failed',
+      providerId: result.providerId ?? state.providerId,
+      model: result.model ?? '',
+      latencyMs: typeof result.latencyMs === 'number' ? result.latencyMs : null,
+      message: result.message ?? '',
+    },
+  });
+}
+
+/** 只有真实文本请求成功后才记录；不会顺带声明图片识别可用。 */
+export function recordAiTextCheck(
+  credential: AiCredential | AiRequestCredential,
+  result: AiCapabilityResult,
+): void {
+  recordCapabilityCheck(credential, result, 'textCheck');
+}
+
+/** 只有当前配置实际成功识别图片后才记录通过。 */
+export function recordAiVisionCheck(
+  credential: AiCredential | AiRequestCredential,
+  result: AiCapabilityResult,
+): void {
+  recordCapabilityCheck(credential, result, 'visionCheck');
+}
+
 export function selectAiMode(mode: AiCredentialMode): void {
   if (mode === 'site') {
     setState({
@@ -198,6 +266,8 @@ export function selectAiMode(mode: AiCredentialMode): void {
     enabled: state.mode === 'custom' ? state.enabled : false,
     status: 'idle',
     statusMessage: '',
+    textCheck: untestedCheck(),
+    visionCheck: untestedCheck(),
     revision: state.revision + 1,
   });
 }
@@ -214,6 +284,8 @@ export function selectAiProvider(provider: AiProviderInfo): void {
     enabled: false,
     status: 'idle',
     statusMessage: '',
+    textCheck: untestedCheck(),
+    visionCheck: untestedCheck(),
     revision: state.revision + 1,
   });
 }
@@ -234,6 +306,8 @@ export function syncAiProviders(providers: AiProviderInfo[], defaultProviderId?:
     enabled: false,
     status: 'idle',
     statusMessage: '',
+    textCheck: untestedCheck(),
+    visionCheck: untestedCheck(),
     revision: state.revision + 1,
   });
 }

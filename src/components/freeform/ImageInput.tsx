@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, RotateCcw, ScanSearch } from 'lucide-react';
-import { recordAiFailure, recordAiSuccess } from '../../services/aiCredential';
+import { recordAiFailure, recordAiSuccess, recordAiVisionCheck } from '../../services/aiCredential';
 import { requestImageRecognition, type FreeformFailure } from '../../services/freeformDiagnosis';
 import type { AiCredential, AiRequestCredential, OcrResult } from '../../types';
 
@@ -73,9 +73,12 @@ export default function ImageInput({
     setBusy(false);
     if (response.ok) {
       recordAiSuccess(credential);
+      // 只有当前配置实际识别成功，才把图片识别标记为通过。
+      recordAiVisionCheck(credential, { ok: true, model: visionModel, message: '图片识别已通过' });
       onRecognized(response.result);
     } else {
       recordAiFailure(credential, response.code, response.message);
+      recordAiVisionCheck(credential, { ok: false, model: visionModel, message: response.message });
       onError(response);
     }
   };

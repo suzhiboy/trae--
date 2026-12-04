@@ -10,10 +10,12 @@ import {
   getAiSettings,
   recordAiFailure,
   recordAiSuccess,
+  recordAiTextCheck,
   selectAiMode,
   selectAiProvider,
   syncAiProviders,
   useAiSettings,
+  type AiCapabilityCheck,
 } from '../../services/aiCredential';
 import { fetchProviderModels, testAiConnection } from '../../services/aiProvider';
 import type { AiHealth } from '../../services/freeformDiagnosis';
@@ -27,6 +29,20 @@ function protocolLabel(protocol: AiProviderInfo['protocol']): string {
 
 function uniqueModels(values: string[]): string[] {
   return [...new Set(values.filter((value) => value.trim()))];
+}
+
+function checkText(check: AiCapabilityCheck, providerLabel: string): string {
+  if (check.status === 'passed') {
+    return `已通过 · ${providerLabel || check.providerId} · ${check.model || '模型由服务端配置'}${check.latencyMs !== null ? ` · ${check.latencyMs} ms` : ''}`;
+  }
+  if (check.status === 'failed') return `未通过：${check.message || '请求没有成功'}`;
+  return '尚未验证；点「测试文本模型」发送一个最小请求。';
+}
+
+function visionCheckText(check: AiCapabilityCheck): string {
+  if (check.status === 'passed') return `已通过 · ${check.model || '当前图片模型'}实际识别过图片`;
+  if (check.status === 'failed') return `未通过：${check.message || '当前配置没有成功识别图片'}`;
+  return '尚未验证；只有当前配置实际成功识别一张图片后才算通过。';
 }
 
 export default function AiSettings({
@@ -70,6 +86,13 @@ export default function AiSettings({
     }
   }, [open, selected, providers, settings.mode]);
 
+  // 任何设置变化都会让上一条测试提示和模型列表失效；迟到的回包由 revision 判断丢弃。
+  useEffect(() => {
+    setProbe(null);
+    setModelList([]);
+    setModelListNote('');
+  }, [settings.revision]);
+
   if (!open) return null;
 
   const keyFilled = settings.key.trim().length > 0;
@@ -79,6 +102,24 @@ export default function AiSettings({
   const customVisionModel = settings.visionModel.trim() || customModel;
   const textModelValue = settings.mode === 'custom' ? customModel : siteModel;
   const visionModelValue = settings.mode === 'custom' ? customVisionModel : siteVisionModel;
+  const visionFallsBackToText = settings.mode === 'custom'
+    ? !settings.visionModel.trim() && customModel.length > 0
+    : (selected?.visionModels.length ?? 0) === 0 && (selected?.textModels.length ?? 0) > 0;
+  const chatPathPreview = selected?.domain
+    ? selected.chatPath
+      ? `${selected.domain}${selected.chatPath}`
+      : `${selected.domain}${selected.basePath}（旧服务端未提供最终路径）`
+    : '由服务端配置';
+  const modelsPathPreview = selected?.domain && selected.modelsPath
+    ? `${selected.domain}${selected.modelsPath}`
+    : '由服务端配置';
+  const credentialSource = settings.mode === 'site'
+    ? selected?.siteKey
+      ? '站点 Key（只存在服务端环境变量）'
+      : '该供应商没有配置站点 Key'
+    : keyFilled
+      ? '你自己的 Key（只在本页内存与本次请求中）'
+      : '尚未填写自己的 Key';
   const textOptions = uniqueModels([
     ...(selected?.textModels ?? []),
     ...(selected?.suggestedTextModels ?? []),
@@ -131,13 +172,25 @@ export default function AiSettings({
     }
     if (response.ok) {
       recordAiSuccess(credential);
+      recordAiTextCheck(credential, {
+        ok: true,
+        providerId: response.providerId,
+        model: response.model,
+        latencyMs: response.latencyMs,
+        message: `文本调用已通过 · 图片识别尚未验证`,
+      });
       setProbe({
         kind: 'success',
-        message: `已实际连接：${selected?.label ?? '当前供应商'} · ${response.model}，耗时 ${response.latencyMs} ms，返回「${response.reply}」。`,
+        message: `已实际连接：${selected?.label ?? '当前供应商'} · ${response.model}，耗时 ${response.latencyMs} ms，返回「${response.reply}」。文本调用已通过 · 图片识别尚未验证。`,
       });
       return;
     }
     recordAiFailure(credential, response.code, response.message);
+    recordAiTextCheck(credential, {
+      ok: false,
+      model: textModelValue,
+      message: response.message,
+    });
     setProbe({ kind: 'error', message: response.message });
   };
 
@@ -172,7 +225,7 @@ export default function AiSettings({
         return `已实际连接：${selected.label} · ${siteModel || '模型由服务端配置'}`;
       }
       if (settings.status === 'error') return `站点连接未完成：${settings.statusMessage}`;
-      return '站点配置已加载。站点 Key 只存在服务端；点击「测试连接」可验证实际连通性。';
+      return '站点配置已加载。站点 Key 只存在服务端；点击「测试文本模型」可验证实际连通性。';
     }
     if (!selected.customKey) return '该供应商不允许自定义 Key，请选择其它供应商。';
     if (!keyFilled) return '尚未填写 Key。填写后还需点击「启用」；只有服务商实际响应后才显示「已实际连接」。';
@@ -182,7 +235,7 @@ export default function AiSettings({
     }
     if (settings.status === 'invalid') return `Key 无效或没有权限：${settings.statusMessage}`;
     if (settings.status === 'error') return `已启用，但连接未完成：${settings.statusMessage}`;
-    return '已启用，尚未实际连接。点击「测试连接」发送一个最小请求验证。';
+    return '已启用，尚未实际连接。点击「测试文本模型」发送一个最小请求验证。';
   };
 
   return (
@@ -255,14 +308,40 @@ export default function AiSettings({
               </dd>
             </div>
             <div>
+              <dt>最终文本调用路径</dt>
+              <dd data-testid="ai-chat-path">{chatPathPreview}</dd>
+            </div>
+            <div>
+              <dt>模型列表路径</dt>
+              <dd data-testid="ai-models-path">{modelsPathPreview}</dd>
+            </div>
+            <div>
+              <dt>凭证来源</dt>
+              <dd data-testid="ai-credential-source">{credentialSource}</dd>
+            </div>
+            <div>
               <dt>文本模型</dt>
               <dd>{textModelValue || '未配置'}</dd>
             </div>
             <div>
-              <dt>图片模型</dt>
-              <dd>{visionModelValue || '未配置（图片识别不可用）'}</dd>
+              <dt>OCR 将使用的模型</dt>
+              <dd data-testid="ai-ocr-model">
+                {visionModelValue || '未配置（图片识别不可用）'}
+                {visionModelValue && visionFallsBackToText ? '（回退到文本模型）' : ''}
+              </dd>
             </div>
           </dl>
+
+          <div className="ai-settings__checks" aria-label="文本与图片的验证结果">
+            <div data-testid="ai-text-check">
+              <span>文本调用</span>
+              <p>{checkText(settings.textCheck, selected?.label ?? '')}</p>
+            </div>
+            <div data-testid="ai-vision-check">
+              <span>图片识别</span>
+              <p>{visionCheckText(settings.visionCheck)}</p>
+            </div>
+          </div>
         </>
       )}
 
@@ -295,6 +374,9 @@ export default function AiSettings({
               <datalist id="ai-model-options">
                 {textOptions.map((model) => <option key={model} value={model} />)}
               </datalist>
+              {selected?.textModelHint && (
+                <small className="ai-settings__hint" data-testid="ai-text-model-hint">{selected.textModelHint}</small>
+              )}
             </label>
 
             <label className="ai-settings__field">
@@ -313,8 +395,15 @@ export default function AiSettings({
               <datalist id="ai-vision-model-options">
                 {visionOptions.map((model) => <option key={model} value={model} />)}
               </datalist>
+              {selected?.visionModelHint && (
+                <small className="ai-settings__hint" data-testid="ai-vision-model-hint">{selected.visionModelHint}</small>
+              )}
             </label>
           </div>
+
+          <p className="ai-settings__note">
+            建议列表只是可编辑示例，出现某个名字不代表你的账号可用；「读取模型列表」失败时保留已填模型，继续手填即可。
+          </p>
 
           <label className="ai-settings__key">
             <span><KeyRound aria-hidden="true" />API Key</span>
@@ -370,7 +459,7 @@ export default function AiSettings({
           disabled={!canTest}
         >
           <PlugZap aria-hidden="true" />
-          {testing ? '正在测试…' : '测试连接'}
+          {testing ? '正在测试…' : '测试文本模型'}
         </button>
         {settings.mode === 'custom' && (
           <button
