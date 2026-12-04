@@ -7,6 +7,7 @@ import type {
 } from '../types';
 import { buildLearningPath, diagnose } from './diagnose';
 import { normalizeAnswer } from './normalize';
+import { canStartProbe, runProbeFlow } from './probe';
 import { analyzeSetSteps, type SetStepIssue } from './setSteps';
 import { analyzeFunctionSteps } from './stepAnalysis';
 
@@ -323,7 +324,7 @@ function setStepCheckDiagnosis(
   };
 }
 
-export function diagnoseAttempt({
+export function diagnoseBaseAttempt({
   questionId,
   finalAnswer,
   steps,
@@ -550,4 +551,97 @@ export function diagnoseAttempt({
     probe: '你能补写一行“左边=右边”的计算等式吗？如果写不出，请说明这一步用了什么运算。',
     processNote: null,
   };
+}
+
+/**
+ * 在草稿诊断之上叠加追问补答的核验结果。
+ * 补答只在草稿证据不足时生效；一旦定位到错因，错行只来自草稿或补答本身，
+ * 不会因为补答而虚构“原稿第 N 行错”。
+ */
+function applyProbeOverlay(input: DiagnoseAttemptInput, base: AttemptDiagnosis): AttemptDiagnosis {
+  if (!canStartProbe(input.questionId, base.status, base.isCorrect)) return base;
+  const rule = getQuestionRule(input.questionId);
+  if (!rule) return base;
+
+  const ended = input.probeEnded === true;
+  const flow = runProbeFlow(input.questionId, input.probeReplies ?? [], ended);
+  const shared = {
+    probeReplies: flow.replies,
+    probeEnded: ended,
+    probeHintUsed: input.probeHintUsed === true || flow.replies.some((reply) => reply.hintUsed),
+  };
+
+  const errorReply = flow.errorReply;
+  const pattern = errorReply?.matchedPatternId
+    ? rule.errorPatterns.find((item) => item.id === errorReply.matchedPatternId)
+    : undefined;
+  if (errorReply && pattern) {
+    return {
+      isCorrect: false,
+      status: 'diagnosed',
+      source: 'rules',
+      reason: pattern.reason,
+      evidence: `第 ${errorReply.index} 次补答「${errorReply.text}」：${errorReply.detail}本次结论来自补答的独立复算；草稿行号不据此推断。`,
+      weakNodeIds: [pattern.weakNodeId],
+      learningPathIds: buildLearningPath([pattern.weakNodeId]),
+      steps: [...pattern.steps],
+      confidence: 'high',
+      firstWrongStepIndex: null,
+      focusStepIndex: null,
+      stepQuote: null,
+      matchedPatternId: pattern.id,
+      correctedStep: pattern.correction,
+      alternativePatternIds: [],
+      probe: null,
+      processNote: null,
+      probeQuestion: null,
+      probeStageId: null,
+      probeQuote: { index: errorReply.index, text: errorReply.text },
+      ...shared,
+    };
+  }
+
+  const lastCorrect = flow.lastCorrect;
+  if (flow.allCorrect && lastCorrect) {
+    return {
+      ...base,
+      status: 'unknown',
+      isCorrect: false,
+      reason: '本次补答都算对，但与先前最终答案不一致',
+      evidence: `第 ${lastCorrect.index} 次补答「${lastCorrect.text}」：${lastCorrect.detail}它与最终答案「${input.finalAnswer.trim() || '空'}」不一致，不能据此反推第一次错误来自哪一步。`,
+      weakNodeIds: [],
+      learningPathIds: [],
+      confidence: 'low',
+      firstWrongStepIndex: null,
+      focusStepIndex: null,
+      stepQuote: null,
+      matchedPatternId: null,
+      correctedStep: null,
+      probe: '请核对最终答案：你最后写下的答案和这次算出的结果一致吗？',
+      probeQuestion: null,
+      probeStageId: null,
+      probeQuote: { index: lastCorrect.index, text: lastCorrect.text },
+      ...shared,
+    };
+  }
+
+  const confirmed = flow.replies.filter((reply) => reply.verdict === 'correct');
+  const evidence = confirmed.length > 0
+    ? `${base.evidence}${confirmed.map((reply) => `第 ${reply.index} 次补答「${reply.text}」：${reply.detail}`).join('')}`
+    : base.evidence;
+
+  return {
+    ...base,
+    evidence,
+    probe: flow.pending ? flow.pending.question : (ended ? null : base.probe),
+    probeQuestion: flow.pending ? flow.pending.question : null,
+    probeStageId: flow.pending ? flow.pending.id : null,
+    probeQuote: null,
+    ...shared,
+  };
+}
+
+/** 首页演示与正式练习共用的唯一判定入口。 */
+export function diagnoseAttempt(input: DiagnoseAttemptInput): AttemptDiagnosis {
+  return applyProbeOverlay(input, diagnoseBaseAttempt(input));
 }

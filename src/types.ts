@@ -93,12 +93,64 @@ export interface SetUnionComplementModel {
 
 export type QuestionStepModel = FunctionSubstitutionModel | SetUnionComplementModel;
 
+/** 追问补答的核验结论：只描述这一步实际写出的内容。 */
+export type ProbeVerdict = 'correct' | 'error' | 'unclear' | 'declined';
+
+/** 学生对一次追问的原始补答；结论由引擎重新核验，不信任外部传入的判定。 */
+export interface ProbeReplyInput {
+  questionId: string;
+  /** 第几次补答，从 1 起；与草稿行号分开编号。 */
+  index: number;
+  /** 提交这份补答时的作答版本号。 */
+  attemptVersion: number;
+  stageId: string;
+  /** 所答问题的原文。 */
+  question: string;
+  /** 学生原文。 */
+  text: string;
+  /** 作答前是否查看过提示。 */
+  hintUsed: boolean;
+}
+
+export interface ProbeReply extends ProbeReplyInput {
+  verdict: ProbeVerdict;
+  /** 核验说明：哪一项算对、哪一项有证据出错、还缺什么。 */
+  detail: string;
+  /** 有独立复算证据时对应的错因模式。 */
+  matchedPatternId: string | null;
+}
+
+/** 一轮追问：只核验学生实际写出的那一步。 */
+export interface ProbeStage {
+  id: string;
+  question: string;
+  /** product 核验单项乘积；sum 核验多项求和。 */
+  kind: 'product' | 'sum';
+  /** 这一步应写出的算式，用于生成核验说明。 */
+  expression: string;
+  /** 这一步的正确结果。 */
+  expected: number;
+  /** 这一步有证据出错时对应的错因模式。 */
+  wrongPatternId: string;
+  /** 本步算对后进入的下一轮；null 表示追问到此结束。 */
+  nextStageId: string | null;
+  /** 学生明确要求时才展示的提示，不包含最终答案。 */
+  hint: string;
+}
+
+export interface ProbeModel {
+  kind: 'function-probe';
+  stages: ProbeStage[];
+}
+
 export interface QuestionRule {
   targetNodeId: string;
   correctAnswers: string[];
   correctEvidence: string;
   errorPatterns: ErrorPattern[];
   stepModel?: QuestionStepModel;
+  /** 可回答的追问流程；没有时诊断卡只展示静态追问。 */
+  probeModel?: ProbeModel;
 }
 
 export type AttemptStatus = 'correct' | 'diagnosed' | 'process-error' | 'unknown';
@@ -119,16 +171,47 @@ export interface AttemptDiagnosis extends DiagnosisResult {
   probe: string | null;
   /** 结果正确但过程有误时的并列提示。 */
   processNote: string | null;
+  /** 当前待答的追问；没有待答问题或旧记录时省略。 */
+  probeQuestion?: string | null;
+  /** 待答追问的阶段标识。 */
+  probeStageId?: string | null;
+  /** 当前作答版本下已核验的补答。 */
+  probeReplies?: ProbeReply[];
+  /** 支撑结论的补答原话与序号；与草稿行号分开。 */
+  probeQuote?: { index: number; text: string } | null;
+  /** 学生是否已主动结束追问。 */
+  probeEnded?: boolean;
+  /** 本题是否查看过提示。 */
+  probeHintUsed?: boolean;
 }
 
 export interface DiagnoseAttemptInput {
   questionId: string;
   finalAnswer: string;
   steps: string[];
+  /** 学生对追问的补答原文；核验结论由引擎重新计算。 */
+  probeReplies?: ProbeReplyInput[];
+  /** 学生是否已结束追问。 */
+  probeEnded?: boolean;
+  /** 本题是否查看过提示。 */
+  probeHintUsed?: boolean;
 }
 
 export type PracticeAttemptKind = 'answered' | 'skipped' | 'unanswered';
 export type VerificationStatus = 'not-required' | 'pending' | 'corrected' | 'needs-review';
+
+/** 每次提交的学生输入快照；第一项即首次作答。 */
+export interface PracticeSubmission {
+  attemptVersion: number;
+  finalAnswer: string;
+  steps: string[];
+}
+
+/** 变式的每一次真实选择；第一项是首次独立选择。 */
+export interface VariantChoice {
+  optionId: string;
+  correct: boolean;
+}
 
 export interface PracticeAttempt {
   questionId: string;
@@ -141,6 +224,14 @@ export interface PracticeAttempt {
   selectedVariantOptionId: string | null;
   /** 变式实际尝试次数，用于区分首次答对与重试后答对。 */
   variantAttempts: number;
+  /** 提交历史；旧记录没有这个字段时省略。 */
+  submissions?: PracticeSubmission[];
+  /** 实际补答原文（含已撤销的旧作答版本）。 */
+  probeReplies?: ProbeReplyInput[];
+  /** 本题是否查看过提示。 */
+  probeHintUsed?: boolean;
+  /** 变式每次选择的真实记录。 */
+  variantChoices?: VariantChoice[];
 }
 
 export interface SessionReport {
@@ -177,10 +268,17 @@ export interface AiProviderInfo {
   domain: string;
   /** Base URL 的路径前缀，例如 /v1 或 /api/v3。 */
   basePath: string;
+  /** 最终文本/图片调用路径；由服务端用同一套拼接规则生成。旧服务端可能没有。 */
+  chatPath?: string;
+  /** 「读取模型列表」使用的路径。 */
+  modelsPath?: string;
   textModels: string[];
   visionModels: string[];
   suggestedTextModels: string[];
   suggestedVisionModels: string[];
+  /** 自带 Key 时该供应商的模型填写提示。 */
+  textModelHint?: string;
+  visionModelHint?: string;
   siteKey: boolean;
   customKey: boolean;
   isDefault: boolean;
@@ -283,6 +381,8 @@ export interface FreeformAiResult {
   claims: AiClaim[];
   insufficientEvidence: boolean;
   uncertainty: string;
+  /** 模型给出的一个待答问题；程序校验字段与答案泄漏后才展示。 */
+  probe: string;
 }
 
 export interface VerifiedClaim {
@@ -323,6 +423,8 @@ export interface FreeformAiDiagnosis {
   aiConfidence: 'high' | 'medium' | 'low';
   verification: FreeformVerification;
   uncertainty: string;
+  /** 通过程序校验的待答问题；不合格或未给出时为空字符串。 */
+  probe: string;
 }
 
 /** 命中内置题时，仍走原有规则诊断。 */

@@ -41,6 +41,31 @@ const rawTrialRules: Record<string, QuestionRule> = {
         },
       ],
     },
+    probeModel: {
+      kind: 'function-probe',
+      stages: [
+        {
+          id: 'linear-term',
+          kind: 'product',
+          question: '把 x=-2 代入后，-4x 这一项是多少？可以写出你的算式。',
+          expression: '-4×(-2)',
+          expected: 8,
+          wrongPatternId: 'transfer-linear-sign',
+          nextStageId: 'final-sum',
+          hint: '把 -4 与 -2 相乘：先算 4×2，再判断两个负号相乘的符号。',
+        },
+        {
+          id: 'final-sum',
+          kind: 'sum',
+          question: '你当时把哪几个数相加，得到多少？',
+          expression: '4+8+1',
+          expected: 13,
+          wrongPatternId: 'transfer-final-addition-error',
+          nextStageId: null,
+          hint: '把代入后的三项按顺序相加，并写成“左边=右边”的等式。',
+        },
+      ],
+    },
     errorPatterns: [
       {
         id: 'transfer-linear-sign',

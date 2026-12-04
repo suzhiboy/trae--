@@ -146,6 +146,31 @@ const rawRules: Record<string, QuestionRule> = {
         },
       ],
     },
+    probeModel: {
+      kind: 'function-probe',
+      stages: [
+        {
+          id: 'linear-term',
+          kind: 'product',
+          question: '把 x=-1 代入后，-2x 这一项是多少？可以写出你的算式。',
+          expression: '-2×(-1)',
+          expected: 2,
+          wrongPatternId: 'negative-linear-term-sign',
+          nextStageId: 'final-sum',
+          hint: '把 -2 与 -1 相乘：先算 2×1，再判断两个负号相乘的符号。',
+        },
+        {
+          id: 'final-sum',
+          kind: 'sum',
+          question: '你当时把哪几个数相加，得到多少？',
+          expression: '1+2+3',
+          expected: 6,
+          wrongPatternId: 'final-addition-error',
+          nextStageId: null,
+          hint: '把代入后的三项按顺序相加，并写成“左边=右边”的等式。',
+        },
+      ],
+    },
     errorPatterns: [
       {
         id: 'negative-linear-term-sign',
