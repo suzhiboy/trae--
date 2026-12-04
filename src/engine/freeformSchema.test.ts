@@ -90,3 +90,34 @@ describe('任意题结构校验：变式候选', () => {
     expect(parseVariantList(undefined)).toBeNull();
   });
 });
+
+describe('任意题结构校验：模型给出的待答问题', () => {
+  it('保留一个以问号结尾的问题', () => {
+    const result = parseFreeformAiResult(rawResult({
+      probe: '你代入后，-2x 这一项是多少？',
+    }), allowedNodeIds);
+
+    expect(result?.probe).toBe('你代入后，-2x 这一项是多少？');
+  });
+
+  it('不是问题、夹带正确答案或超长时丢弃', () => {
+    expect(parseFreeformAiResult(rawResult({ probe: '请把步骤写完整' }), allowedNodeIds)?.probe).toBe('');
+    expect(parseFreeformAiResult(rawResult({ probe: '答案就是 6 吗？' }), allowedNodeIds)?.probe).toBe('');
+    expect(parseFreeformAiResult(rawResult({ probe: `${'很长'.repeat(80)}？` }), allowedNodeIds)?.probe)
+      .toBe('');
+    expect(parseFreeformAiResult(rawResult({ probe: 42 }), allowedNodeIds)?.probe).toBe('');
+  });
+
+  it('证据不足时同样可以给出一个待答问题', () => {
+    const result = parseFreeformAiResult(rawResult({
+      insufficientEvidence: true,
+      firstWrongStepIndex: null,
+      stepQuote: '',
+      correctAnswer: '',
+      probe: '你能补写一行代入式吗？',
+    }), allowedNodeIds);
+
+    expect(result?.insufficientEvidence).toBe(true);
+    expect(result?.probe).toBe('你能补写一行代入式吗？');
+  });
+});

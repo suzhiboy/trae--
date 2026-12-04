@@ -443,6 +443,10 @@ export function buildAiDiagnosis(input: FreeformInput, ai: FreeformAiResult): Fr
     reason = `${ai.reason}（部分结论已核验，其余为 AI 推断）`;
   }
 
+  // 模型给出的待答问题只作为问题展示：字段已校验，这里再确认它没有夹带采纳的正确答案。
+  const adopted = adoptedAnswer.trim();
+  const probe = ai.probe && !(adopted && ai.probe.includes(adopted)) ? ai.probe : '';
+
   return {
     source: 'ai',
     status,
@@ -460,5 +464,6 @@ export function buildAiDiagnosis(input: FreeformInput, ai: FreeformAiResult): Fr
     aiConfidence: ai.confidence,
     verification,
     uncertainty: ai.uncertainty,
+    probe,
   };
 }

@@ -83,6 +83,20 @@ function parseIndex(value: unknown): number | null | undefined {
   return value;
 }
 
+/**
+ * 模型可以给出一个待答问题；程序只做字段校验：必须是单个问题、不超长、不夹带答案。
+ * 不合格就丢弃，绝不把它当成结论。
+ */
+function parseProbe(value: unknown, correctAnswer: string): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim().slice(0, 120);
+  if (!trimmed) return '';
+  if (!/[？?]$/.test(trimmed)) return '';
+  const answer = correctAnswer.trim();
+  if (answer && trimmed.includes(answer)) return '';
+  return trimmed;
+}
+
 /** 严格解析模型返回；任何结构性不合格都返回 null，由调用方降级为“证据不足”。 */
 export function parseFreeformAiResult(
   value: unknown,
@@ -104,8 +118,9 @@ export function parseFreeformAiResult(
     const fallbackVariant = parseVariant(entry.variant);
     const variants = parseVariantList(entry.variants)
       ?? (fallbackVariant ? [fallbackVariant] : []);
+    const correctAnswer = text(entry.correctAnswer, 200, true) ?? '';
     return {
-      correctAnswer: text(entry.correctAnswer, 200, true) ?? '',
+      correctAnswer,
       standardSteps: stringList(entry.standardSteps, 8, 300, true) ?? [],
       firstWrongStepIndex: null,
       stepQuote: text(entry.stepQuote, 300, true) ?? '',
@@ -118,6 +133,7 @@ export function parseFreeformAiResult(
       claims: parseClaims(entry.claims) ?? [],
       insufficientEvidence: true,
       uncertainty: uncertainty || '题目或步骤信息不足，无法可靠定位错因。',
+      probe: parseProbe(entry.probe, correctAnswer),
     };
   }
 
@@ -162,6 +178,7 @@ export function parseFreeformAiResult(
     claims,
     insufficientEvidence: false,
     uncertainty,
+    probe: parseProbe(entry.probe, correctAnswer),
   };
 }
 

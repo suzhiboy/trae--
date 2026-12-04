@@ -23,6 +23,7 @@ function aiResult(overrides: Partial<FreeformAiResult> = {}): FreeformAiResult {
     claims: [],
     insufficientEvidence: false,
     uncertainty: '',
+    probe: '',
     ...overrides,
   };
 }

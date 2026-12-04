@@ -293,6 +293,14 @@ function AiResult({
             <p className="freeform-note-inline">不确定性：{result.uncertainty}</p>
           )}
 
+          {result.probe && (
+            <div className="freeform-callout">
+              <strong>先回答这个问题</strong>
+              <p>{result.probe}</p>
+              <small>这是模型提出的待答问题，字段已由程序校验；把补答写进步骤后重新诊断即可，不需要额外的模型往返。</small>
+            </div>
+          )}
+
           {result.stepQuote && result.firstWrongStepIndex !== null && (
             <div className="freeform-quote">
               <span>第 {result.firstWrongStepIndex + 1} 步 · 学生原句</span>
