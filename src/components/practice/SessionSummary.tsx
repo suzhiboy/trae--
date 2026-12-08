@@ -59,10 +59,28 @@ function attemptReplies(attempt: PracticeAttempt): ProbeReply[] {
     : [];
 }
 
-function firstSubmissionText(attempt: PracticeAttempt): string {
+/**
+ * 页面和纯文本报告共用同一套标签：只有确实保存了首次快照才写“首次作答”。
+ * 旧记录没有 submissions 时，当前保存的答案可能已经是末次作答，不能冒充首次。
+ */
+function savedAnswer(attempt: PracticeAttempt): {
+  label: '首次作答' | '已保存的作答';
+  finalAnswer: string;
+  steps: string;
+} {
   const first = attempt.submissions?.[0];
-  if (!first) return `最终答案：${attempt.finalAnswer}；步骤：${attempt.steps.filter((step) => step.trim()).join(' → ') || '未填写'}`;
-  return `最终答案：${first.finalAnswer}；步骤：${first.steps.filter((step) => step.trim()).join(' → ') || '未填写'}`;
+  if (!first) {
+    return {
+      label: '已保存的作答',
+      finalAnswer: attempt.finalAnswer,
+      steps: attempt.steps.filter((step) => step.trim()).join(' → '),
+    };
+  }
+  return {
+    label: '首次作答',
+    finalAnswer: first.finalAnswer,
+    steps: first.steps.filter((step) => step.trim()).join(' → '),
+  };
 }
 
 function variantChoiceText(attempt: PracticeAttempt): string {
@@ -98,8 +116,12 @@ export function buildPlainTextReport(report: SessionReport, groupTitle: string):
       return;
     }
     const status = attemptStatusText(attempt);
+    const saved = savedAnswer(attempt);
     lines.push(`状态：${status}；用时：${attempt.elapsedSeconds} 秒`);
-    lines.push(`首次作答：${firstSubmissionText(attempt)}`);
+    lines.push(`${saved.label}：最终答案：${saved.finalAnswer}；步骤：${saved.steps || '未填写'}`);
+    if (attempt.submissions && attempt.submissions.length > 1) {
+      lines.push(`之后又提交了 ${attempt.submissions.length - 1} 次修改。`);
+    }
     lines.push(`最终答案：${attempt.finalAnswer}`);
     lines.push(`解题步骤：${attempt.steps.filter((step) => step.trim()).join(' → ') || '未填写'}`);
     const replies = attemptReplies(attempt);
@@ -229,7 +251,7 @@ export default function SessionSummary({
         {report.attempts.map((attempt, index) => {
           const question = findAnyQuestion(attempt.questionId);
           const replies = attemptReplies(attempt);
-          const first = attempt.submissions?.[0];
+          const saved = savedAnswer(attempt);
           return (
             <article key={`${attempt.questionId}-${index}`}>
               <span>{String(index + 1).padStart(2, '0')}</span>
@@ -241,9 +263,9 @@ export default function SessionSummary({
                     <summary>查看诊断依据</summary>
                     <div className="practice-evidence__body">
                       <section>
-                        <h5>首次作答</h5>
-                        <p>最终答案：{first?.finalAnswer ?? attempt.finalAnswer}</p>
-                        <p>步骤：{(first?.steps ?? attempt.steps).filter((step) => step.trim()).join(' → ') || '未填写'}</p>
+                        <h5>{saved.label}</h5>
+                        <p>最终答案：{saved.finalAnswer}</p>
+                        <p>步骤：{saved.steps || '未填写'}</p>
                         {attempt.submissions && attempt.submissions.length > 1 && (
                           <small>之后又提交了 {attempt.submissions.length - 1} 次修改。</small>
                         )}

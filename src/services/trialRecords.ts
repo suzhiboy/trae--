@@ -1,5 +1,10 @@
 import { TRIAL_QUESTION_LABELS, TRIAL_STUDENT_IDS, type TrialStudentId } from '../data/trial';
-import type { AttemptDiagnosis, AttemptStatus } from '../types';
+import type {
+  AttemptDiagnosis,
+  AttemptStatus,
+  ProbeReply,
+  ProbeVerdict,
+} from '../types';
 
 export const TRIAL_RECORDS_KEY = 'kd:trial:v1:records';
 export const TRIAL_STUDENT_KEY = 'kd:trial:v1:student';
@@ -22,6 +27,21 @@ export interface TrialVariantChoice {
   correct: boolean;
 }
 
+/** 追问补答与首次快照分开保存：补答改变结论，但不改写学生第一次提交的答案和草稿。 */
+export interface TrialProbeSnapshot {
+  at: number;
+  index: number;
+  stageId: string;
+  question: string;
+  text: string;
+  hintUsed: boolean;
+  verdict: ProbeVerdict;
+  detail: string;
+  /** 这条补答提交后的系统结论。 */
+  status: AttemptStatus;
+  matchedPatternId: string | null;
+}
+
 export interface TrialAnswerRecord {
   answerId: string;
   studentId: TrialStudentId;
@@ -30,6 +50,8 @@ export interface TrialAnswerRecord {
   questionLabel: string;
   createdAt: number;
   submissions: TrialSubmissionSnapshot[];
+  /** 追问补答记录；旧数据没有这个字段时按没有补答处理。 */
+  probes?: TrialProbeSnapshot[];
   variantFirstChoice: TrialVariantChoice | null;
 }
 
@@ -101,6 +123,53 @@ function sameSnapshot(left: TrialSubmissionSnapshot, right: TrialSubmissionSnaps
     && left.matchedPatternId === right.matchedPatternId;
 }
 
+function probeKey(probe: { index: number; stageId: string; text: string }): string {
+  return `${probe.index}|${probe.stageId}|${probe.text}`;
+}
+
+/**
+ * 追加新的补答快照；已记录的补答不重复写入。
+ * 最后一条补答的结论跟随当前诊断更新（例如学生结束追问），更早的补答保留当时的结论。
+ */
+function mergeProbes(
+  existing: TrialProbeSnapshot[] | undefined,
+  incoming: ProbeReply[] | undefined,
+  diagnosis: AttemptDiagnosis,
+  at: number,
+): TrialProbeSnapshot[] | undefined {
+  const current = existing ? [...existing] : [];
+  if (!incoming || incoming.length === 0) return existing;
+
+  const known = new Set(current.map(probeKey));
+  for (const reply of incoming) {
+    if (known.has(probeKey(reply))) continue;
+    known.add(probeKey(reply));
+    current.push({
+      at,
+      index: reply.index,
+      stageId: reply.stageId,
+      question: reply.question,
+      text: reply.text,
+      hintUsed: reply.hintUsed,
+      verdict: reply.verdict,
+      detail: reply.detail,
+      status: diagnosis.status,
+      matchedPatternId: diagnosis.matchedPatternId,
+    });
+  }
+
+  const lastIncoming = incoming[incoming.length - 1];
+  const last = current[current.length - 1];
+  if (last && probeKey(last) === probeKey(lastIncoming)) {
+    current[current.length - 1] = {
+      ...last,
+      status: diagnosis.status,
+      matchedPatternId: diagnosis.matchedPatternId,
+    };
+  }
+  return current;
+}
+
 /** 首次提交分配 A01 编号；同一题再次提交追加为修改记录，不改编号。 */
 export function recordTrialSubmission(
   records: TrialAnswerRecord[],
@@ -111,6 +180,8 @@ export function recordTrialSubmission(
     finalAnswer: string;
     steps: string[];
     diagnosis: AttemptDiagnosis;
+    /** 当前作答版本下已核验的补答；补答只追加到 probes，不改写首次快照。 */
+    probes?: ProbeReply[];
     at?: number;
   },
 ): { records: TrialAnswerRecord[]; record: TrialAnswerRecord } {
@@ -121,15 +192,33 @@ export function recordTrialSubmission(
   );
 
   if (existing) {
+    const probes = mergeProbes(existing.probes, input.probes, input.diagnosis, at);
+    const probesChanged = probes !== existing.probes;
     const last = existing.submissions[existing.submissions.length - 1];
+
     if (last && sameSnapshot(last, snapshot)) {
-      return { records, record: existing };
+      if (!probesChanged) return { records, record: existing };
+      const updated: TrialAnswerRecord = { ...existing, probes };
+      return {
+        records: records.map((record) => (record === existing ? updated : record)),
+        record: updated,
+      };
     }
+
     // 同一份学生输入先得到规则结论、后又补充 AI 推断时，更新这次提交的系统结果，
     // 不把它误记为“学生修改后重新提交”。
     if (last && sameInput(last, snapshot)) {
+      // 补答带来的新结论只写入 probes，首次快照保持提交时的答案、草稿与状态。
+      if (input.probes && input.probes.length > 0) {
+        const updated: TrialAnswerRecord = { ...existing, probes };
+        return {
+          records: records.map((record) => (record === existing ? updated : record)),
+          record: updated,
+        };
+      }
       const updated: TrialAnswerRecord = {
         ...existing,
+        probes,
         submissions: [...existing.submissions.slice(0, -1), snapshot],
       };
       return {
@@ -137,8 +226,10 @@ export function recordTrialSubmission(
         record: updated,
       };
     }
+
     const updated: TrialAnswerRecord = {
       ...existing,
+      probes,
       submissions: [...existing.submissions, snapshot],
     };
     return {
@@ -155,6 +246,7 @@ export function recordTrialSubmission(
     questionLabel: TRIAL_QUESTION_LABELS[input.questionId] ?? input.questionId,
     createdAt: at,
     submissions: [snapshot],
+    probes: mergeProbes([], input.probes, input.diagnosis, at) ?? [],
     variantFirstChoice: null,
   };
   return { records: [...records, record], record };
@@ -226,6 +318,26 @@ export function toTrialCsv(records: TrialAnswerRecord[]): string {
       ];
       lines.push(cells.map(escapeCsv).join(','));
     });
+    // 补答单独成行：首次快照保持提交时的答案、草稿和状态，补答原句与结论另外可见。
+    (record.probes ?? []).forEach((probe) => {
+      const cells = [
+        record.answerId,
+        record.studentId,
+        record.questionLabel,
+        '',
+        probe.text,
+        probe.status,
+        formatLine(null),
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        `补答${probe.index}`,
+      ];
+      lines.push(cells.map(escapeCsv).join(','));
+    });
   }
   return `\uFEFF${lines.join('\r\n')}\r\n`;
 }
@@ -279,6 +391,33 @@ function sanitizeSubmission(value: unknown): TrialSubmissionSnapshot | null {
   };
 }
 
+const probeVerdicts = new Set<ProbeVerdict>(['correct', 'error', 'unclear', 'declined']);
+
+function sanitizeProbe(value: unknown): TrialProbeSnapshot | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.at !== 'number' || !Number.isFinite(value.at)) return null;
+  const index = typeof value.index === 'number' && Number.isInteger(value.index) && value.index > 0
+    ? value.index
+    : null;
+  const stageId = optionalText(value.stageId);
+  const text = optionalText(value.text);
+  if (index === null || !stageId || !text) return null;
+  if (typeof value.verdict !== 'string' || !probeVerdicts.has(value.verdict as ProbeVerdict)) return null;
+  if (typeof value.status !== 'string' || !statuses.has(value.status as AttemptStatus)) return null;
+  return {
+    at: value.at,
+    index,
+    stageId,
+    question: optionalText(value.question) ?? '',
+    text,
+    hintUsed: value.hintUsed === true,
+    verdict: value.verdict as ProbeVerdict,
+    detail: optionalText(value.detail) ?? '',
+    status: value.status as AttemptStatus,
+    matchedPatternId: optionalText(value.matchedPatternId),
+  };
+}
+
 function sanitizeVariant(value: unknown): TrialVariantChoice | null {
   if (!isRecord(value)) return null;
   if (typeof value.at !== 'number' || !Number.isFinite(value.at)) return null;
@@ -303,6 +442,11 @@ function sanitizeRecord(value: unknown): TrialAnswerRecord | null {
     .map(sanitizeSubmission)
     .filter((submission): submission is TrialSubmissionSnapshot => submission !== null);
   if (submissions.length === 0) return null;
+  const probes = Array.isArray(value.probes)
+    ? value.probes
+      .map(sanitizeProbe)
+      .filter((probe): probe is TrialProbeSnapshot => probe !== null)
+    : [];
   return {
     answerId,
     studentId,
@@ -311,6 +455,7 @@ function sanitizeRecord(value: unknown): TrialAnswerRecord | null {
     questionLabel: TRIAL_QUESTION_LABELS[questionId] ?? questionId,
     createdAt: value.createdAt,
     submissions,
+    probes,
     variantFirstChoice: sanitizeVariant(value.variantFirstChoice),
   };
 }

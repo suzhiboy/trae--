@@ -1,6 +1,7 @@
 import { questions } from '../data/knowledge';
 import { trialGroup, type TrialStudentId } from '../data/trial';
-import type { AttemptDiagnosis, ProbeReplyInput, Question } from '../types';
+import { resolveProbeReplies } from '../engine/probe';
+import type { AttemptDiagnosis, ProbeReply, ProbeReplyInput, Question } from '../types';
 
 /**
  * 试用会话的唯一模式判断：
@@ -57,11 +58,16 @@ export function trialSubmissionCandidate(
   finalAnswer: string;
   steps: string[];
   diagnosis: AttemptDiagnosis;
+  probes: ProbeReply[];
 } | null {
   if (!studentId || !isTrialSession(state) || !state.sessionId) return null;
   if (state.phase !== 'diagnosed' && state.phase !== 'verifying') return null;
   const draft = state.drafts[state.currentIndex];
   if (!draft?.diagnosis) return null;
+  // 只带上当前作答版本的补答；改稿后旧补答仍保留在本地记录，但不改写本次快照。
+  const activeReplies = (draft.probeReplies ?? []).filter(
+    (reply) => reply.attemptVersion === draft.attemptVersion,
+  );
   return {
     studentId,
     sessionId: state.sessionId,
@@ -69,6 +75,7 @@ export function trialSubmissionCandidate(
     finalAnswer: draft.finalAnswer,
     steps: [...draft.steps],
     diagnosis: draft.diagnosis,
+    probes: resolveProbeReplies(draft.questionId, activeReplies),
   };
 }
 

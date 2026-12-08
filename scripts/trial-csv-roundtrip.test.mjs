@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { getPracticeGroup } from '../src/data/practiceGroups.ts';
+import { trialSubmissionCandidate } from '../src/hooks/trialSession.ts';
 import { initialPracticeState, parseActiveSession, practiceReducer } from '../src/hooks/usePracticeSession.ts';
 import { recordTrialSubmission, toTrialCsv } from '../src/services/trialRecords.ts';
-import { parseTrialCsv } from './trial-stats.mjs';
+import { computeTrialStats, parseTrialCsv } from './trial-stats.mjs';
 
 function startTrial() {
   const group = getPracticeGroup('trial');
@@ -248,5 +249,84 @@ describe('试用 CSV：原始步骤与首错行对齐', () => {
 
     const parsed = parseTrialCsv(toTrialCsv(legacy));
     expect(parsed.rows[0].steps.split('\n')).toEqual(['f(-1)=1-2+3=2']);
+  });
+
+  it('追问补答只追加独立行：A01 首次仍是 2、空草稿、unknown，统计分母不增加', () => {
+    let state = submit(startTrial(), '2', []);
+    expect(state.drafts[0].diagnosis.status).toBe('unknown');
+    expect(state.drafts[0].diagnosis.probeStageId).toBe('linear-term');
+
+    const firstCandidate = trialSubmissionCandidate(state, 'S01');
+    expect(firstCandidate).not.toBeNull();
+    let records = recordTrialSubmission([], firstCandidate).records;
+    const before = parseTrialCsv(toTrialCsv(records));
+
+    state = practiceReducer(state, { type: 'ANSWER_PROBE', text: '-2×(-1)=-2' });
+    expect(state.drafts[0].diagnosis.status).toBe('diagnosed');
+    expect(state.drafts[0].diagnosis.matchedPatternId).toBe('negative-linear-term-sign');
+
+    const probeCandidate = trialSubmissionCandidate(state, 'S01');
+    expect(probeCandidate.probes.map((reply) => reply.text)).toEqual(['-2×(-1)=-2']);
+    records = recordTrialSubmission(records, probeCandidate).records;
+    const after = parseTrialCsv(toTrialCsv(records));
+
+    // 补答前后导出的 A01 首次行完全一致。
+    expect(after.rows[0]).toMatchObject({
+      answerId: 'A01',
+      student: 'S01',
+      question: 'F1',
+      finalAnswer: '2',
+      steps: '',
+      status: before.rows[0].status,
+      systemLine: before.rows[0].systemLine,
+      round: '首次',
+    });
+    expect(before.rows[0].status).toBe('unknown');
+    expect(records[0].submissions).toHaveLength(1);
+    expect(records[0].submissions[0]).toMatchObject({ finalAnswer: '2', steps: [''], status: 'unknown' });
+
+    // 补答原句和新结论另起一行，仍关联同一个作答编号。
+    const probeRow = after.rows.find((row) => row.round === '补答1');
+    expect(probeRow).toMatchObject({
+      answerId: 'A01',
+      student: 'S01',
+      question: 'F1',
+      steps: '-2×(-1)=-2',
+      status: 'diagnosed',
+      systemLine: '—',
+    });
+
+    // 补答不是修改提交，也不是新的首次样本。
+    const stats = computeTrialStats(after.rows);
+    expect(stats.firstRows).toBe(1);
+    expect(stats.modified).toBe(0);
+    expect(stats.probeRows).toBe(1);
+
+    // 刷新恢复后补答仍属于同一作答编号，重复记录不会新增行。
+    const restored = parseActiveSession(JSON.stringify(state));
+    const restoredCandidate = trialSubmissionCandidate(restored, 'S01');
+    expect(restoredCandidate.probes.map((reply) => reply.text)).toEqual(['-2×(-1)=-2']);
+    records = recordTrialSubmission(records, restoredCandidate).records;
+    expect(records[0].probes).toHaveLength(1);
+
+    // 只有修改原答案或草稿并重新提交，才进入“修改1”轮次；首次快照保持 unknown。
+    let modified = practiceReducer(state, { type: 'EDIT_ANSWER', value: '6' });
+    modified = practiceReducer(modified, { type: 'EDIT_STEP', index: 0, value: 'f(-1)=1+2+3=6' });
+    modified = practiceReducer(modified, { type: 'SUBMIT' });
+    records = recordTrialSubmission(records, trialSubmissionCandidate(modified, 'S01')).records;
+
+    expect(records[0].submissions).toHaveLength(2);
+    expect(records[0].submissions[0]).toMatchObject({ finalAnswer: '2', status: 'unknown' });
+    expect(records[0].submissions[1]).toMatchObject({ finalAnswer: '6', status: 'correct' });
+    expect(records[0].probes).toHaveLength(1);
+
+    const finalRows = parseTrialCsv(toTrialCsv(records));
+    expect(finalRows.rows.filter((row) => row.round === '首次')).toHaveLength(1);
+    expect(finalRows.rows.filter((row) => row.round === '修改1')).toHaveLength(1);
+    expect(finalRows.rows.filter((row) => row.round === '补答1')).toHaveLength(1);
+    const finalStats = computeTrialStats(finalRows.rows);
+    expect(finalStats.firstRows).toBe(1);
+    expect(finalStats.modified).toBe(1);
+    expect(finalStats.probeRows).toBe(1);
   });
 });

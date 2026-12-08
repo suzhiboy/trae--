@@ -169,12 +169,18 @@ export function parseLineNumber(value) {
   return { kind: 'other', line: null };
 }
 
+function isProbeRound(round) {
+  // 追问补答单独成行，只作为诊断依据；它既不是首次样本，也不是学生修改答案。
+  return /^补答\d+$/.test(String(round ?? '').trim());
+}
+
 function firstSubmissionRows(rows) {
   const hasRound = rows.some((row) => row.round !== '');
   if (hasRound) {
     return {
       rows: rows.filter((row) => row.round === '' || row.round === '首次'),
-      modified: rows.filter((row) => row.round !== '' && row.round !== '首次').length,
+      modified: rows.filter((row) => row.round !== '' && row.round !== '首次' && !isProbeRound(row.round)).length,
+      probes: rows.filter((row) => isProbeRound(row.round)).length,
     };
   }
   const seen = new Set();
@@ -189,7 +195,7 @@ function firstSubmissionRows(rows) {
     seen.add(key);
     first.push(row);
   }
-  return { rows: first, modified };
+  return { rows: first, modified, probes: 0 };
 }
 
 function rate(numerator, denominator) {
@@ -197,7 +203,7 @@ function rate(numerator, denominator) {
 }
 
 export function computeTrialStats(parsedRows) {
-  const { rows: firstRows, modified } = firstSubmissionRows(parsedRows);
+  const { rows: firstRows, modified, probes } = firstSubmissionRows(parsedRows);
   const firstLine = { numerator: 0, denominator: 0, omissionCorrect: 0, omissionSamples: 0, unjudged: 0 };
   const falsePositive = { numerator: 0, denominator: 0, unjudged: 0 };
   const variantAttempted = new Set();
@@ -258,6 +264,7 @@ export function computeTrialStats(parsedRows) {
     totalRows: parsedRows.length,
     firstRows: firstRows.length,
     modified,
+    probeRows: probes,
     students: students.size,
     firstLine: {
       ...firstLine,
@@ -286,7 +293,7 @@ export function renderMarkdown(stats, source = '') {
     '',
     source ? `数据文件：\`${source}\`` : '数据文件：未命名',
     '',
-    `总数据行：${stats.totalRows}；首次提交：${stats.firstRows}；修改后提交：${stats.modified}；学生数：${stats.students}`,
+    `总数据行：${stats.totalRows}；首次提交：${stats.firstRows}；修改后提交：${stats.modified}；补答行：${stats.probeRows}；学生数：${stats.students}`,
     '',
     '| 指标 | 分子 | 分母 | 结果 |',
     '|---|---:|---:|---|',

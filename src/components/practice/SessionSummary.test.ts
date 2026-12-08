@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { summarizeSession } from '../../engine/session';
 import type { AttemptDiagnosis, AttemptStatus, PracticeAttempt } from '../../types';
-import { buildPlainTextReport } from './SessionSummary';
+import SessionSummary, { buildPlainTextReport } from './SessionSummary';
 
 function diagnosis(status: AttemptStatus, isCorrect: boolean, reason = ''): AttemptDiagnosis {
   return {
@@ -81,5 +83,53 @@ describe('会话报告指标口径', () => {
     expect(text).toContain('最终答案正确，但过程有错');
     expect(text).toContain('最终答案正确，但过程尚未核验');
     expect(text).not.toContain('正确率');
+  });
+
+  it('旧记录没有首次快照时标为“已保存的作答”，不冒充首次作答', () => {
+    const legacy = attempt({
+      questionId: 'function-negative-input',
+      kind: 'answered',
+      finalAnswer: '6',
+      steps: ['f(-1)=1+2+3=6'],
+      diagnosis: diagnosis('correct', true),
+    });
+    const report = summarizeSession([legacy]);
+
+    const text = buildPlainTextReport(report, '旧记录题组');
+    expect(text).toContain('已保存的作答：最终答案：6');
+    expect(text).not.toContain('首次作答');
+
+    const html = renderToStaticMarkup(
+      createElement(SessionSummary, { report, groupTitle: '旧记录题组', onRedoWrong: () => {} }),
+    );
+    expect(html).toContain('已保存的作答');
+    expect(html).not.toContain('首次作答');
+  });
+
+  it('新记录同时显示首次的 2 和当前的 6，刷新后含义一致', () => {
+    const fresh = attempt({
+      questionId: 'function-negative-input',
+      kind: 'answered',
+      finalAnswer: '6',
+      steps: ['f(-1)=1+2+3=6'],
+      submissions: [
+        { attemptVersion: 1, finalAnswer: '2', steps: [''] },
+        { attemptVersion: 2, finalAnswer: '6', steps: ['f(-1)=1+2+3=6'] },
+      ],
+      diagnosis: diagnosis('correct', true),
+    });
+    const report = summarizeSession([fresh]);
+
+    const text = buildPlainTextReport(report, '新记录题组');
+    expect(text).toContain('首次作答：最终答案：2');
+    expect(text).toContain('最终答案：6');
+    expect(text).toContain('之后又提交了 1 次修改');
+
+    const html = renderToStaticMarkup(
+      createElement(SessionSummary, { report, groupTitle: '新记录题组', onRedoWrong: () => {} }),
+    );
+    expect(html).toContain('首次作答');
+    expect(html).toContain('最终答案：2');
+    expect(html).toContain('答：6');
   });
 });
