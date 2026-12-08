@@ -16,6 +16,35 @@ const OVERRIDE_FIELDS = ['baseUrl', 'baseURL', 'apiBase', 'apiBaseUrl', 'endpoin
 export const DEFAULT_VOLC_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3';
 export const ANTHROPIC_VERSION = '2023-06-01';
 
+/**
+ * 内置推荐模型核对日期：2026-12-05。
+ * 来源：
+ * - OpenAI 模型目录：gpt-6.2-sol，文本与图片输入。
+ * - Anthropic 模型概览：claude-sonnet-5-5 / claude-haiku-5-5，文本与图片输入。
+ * - DeepSeek 模型与价格：deepseek-flash / deepseek-v4-pro，OpenAI 兼容 Chat Completions。
+ * 推荐列表只是可编辑示例；真实账号是否可用仍需用「测试文本模型」验证。
+ */
+export const MODEL_RECOMMENDATIONS_CHECKED_AT = '2026-12-05';
+
+/** GPT-5/6 与 o 系列推理模型在 Chat Completions 使用 max_completion_tokens，且不接受 temperature。 */
+const OPENAI_REASONING_MODEL = /^(?:gpt-(?:5|6)|o[1-9])(?:[.-]|$)/i;
+
+/**
+ * 新模型与旧模型的参数差异集中在这里：
+ * 推理模型改用 max_completion_tokens、省略 temperature，并留出更大的最小测试预算。
+ */
+export function resolveModelParameters(protocol, model) {
+  const reasoning = protocol === 'openai' && OPENAI_REASONING_MODEL.test(String(model ?? ''));
+  return {
+    reasoning,
+    tokenParam: reasoning ? 'max_completion_tokens' : 'max_tokens',
+    omitTemperature: reasoning,
+    // 新推理模型不再依赖 response_format；提示词仍要求 JSON，由本地解析与校验兜底。
+    jsonMode: reasoning ? 'none' : null,
+    testMaxTokens: reasoning ? 512 : 64,
+  };
+}
+
 export class ConfigError extends Error {
   constructor(code, status = 400) {
     super(code);
@@ -110,9 +139,9 @@ export function builtinProviders() {
       baseUrl: 'https://api.deepseek.com/v1',
       textModels: [],
       visionModels: [],
-      suggestedTextModels: ['deepseek-chat', 'deepseek-reasoner'],
+      suggestedTextModels: ['deepseek-flash', 'deepseek-v4-pro'],
       suggestedVisionModels: [],
-      textModelHint: '填写控制台文档中的模型名称，例如 deepseek-chat、deepseek-reasoner。',
+      textModelHint: '填写控制台文档中的模型名称，例如 deepseek-flash、deepseek-v4-pro。',
       visionModelHint: 'DeepSeek 文本模型不支持图片输入；图片识别需要另选支持图片的供应商。',
       apiKey: '',
       customKey: true,
@@ -130,15 +159,16 @@ export function builtinProviders() {
       baseUrl: 'https://api.openai.com/v1',
       textModels: [],
       visionModels: [],
-      suggestedTextModels: ['gpt-4o-mini', 'gpt-4o'],
-      suggestedVisionModels: ['gpt-4o-mini', 'gpt-4o'],
-      textModelHint: '填写账号可用的模型名称，例如 gpt-4o-mini；建议列表只是可编辑示例，不代表你的账号一定可用。',
-      visionModelHint: '图片识别需要支持图片输入的模型；留空时会回退到文本模型。',
+      suggestedTextModels: ['gpt-6.2-sol'],
+      suggestedVisionModels: ['gpt-6.2-sol'],
+      textModelHint: '填写账号可用的模型名称，例如 gpt-6.2-sol；建议列表只是可编辑示例，不代表你的账号一定可用。',
+      visionModelHint: 'gpt-6.2-sol 支持图片输入；留空时会回退到文本模型。',
       apiKey: '',
       customKey: true,
       jsonMode: 'json_object',
-      maxTokens: 3000,
-      temperature: 0.1,
+      maxTokens: 4096,
+      // GPT-5/6 推理模型不接受 temperature；旧模型在不发送该参数时仍可正常工作。
+      temperature: null,
       default: false,
       source: 'builtin',
     },
@@ -149,10 +179,10 @@ export function builtinProviders() {
       baseUrl: 'https://api.anthropic.com',
       textModels: [],
       visionModels: [],
-      suggestedTextModels: ['claude-sonnet-4-5', 'claude-haiku-4-5'],
-      suggestedVisionModels: ['claude-sonnet-4-5', 'claude-haiku-4-5'],
-      textModelHint: '填写控制台文档中的模型名称，例如 claude-sonnet-4-5；建议列表不代表你的账号一定可用。',
-      visionModelHint: '图片识别需要支持图片输入的模型；留空时会回退到文本模型。',
+      suggestedTextModels: ['claude-sonnet-5-5', 'claude-haiku-5-5'],
+      suggestedVisionModels: ['claude-sonnet-5-5', 'claude-haiku-5-5'],
+      textModelHint: '填写控制台文档中的模型名称，例如 claude-sonnet-5-5；建议列表不代表你的账号一定可用。',
+      visionModelHint: '当前 Claude 5.5 系列支持图片输入；留空时会回退到文本模型。',
       apiKey: '',
       customKey: true,
       jsonMode: 'none',
@@ -214,6 +244,12 @@ function parseProviderEntry(raw, index, warnings) {
     customKey: raw.customKey !== false,
     // 中转站默认不发送 response_format，管理员确认支持后再显式打开。
     jsonMode: protocol === 'anthropic' ? 'none' : raw.jsonMode === 'json_object' ? 'json_object' : 'none',
+    // 推理模型中转别名可显式声明 token 字段；留空时按模型家族自动判断。
+    tokenParam: raw.tokenParam === 'max_completion_tokens'
+      ? 'max_completion_tokens'
+      : raw.tokenParam === 'max_tokens'
+        ? 'max_tokens'
+        : null,
     maxTokens,
     temperature,
     default: raw.default === true,
@@ -245,6 +281,7 @@ function legacyProvider(env, warnings) {
     apiKey,
     customKey: true,
     jsonMode: protocol === 'anthropic' ? 'none' : env.AI_JSON_MODE === 'none' ? 'none' : 'json_object',
+    tokenParam: null,
     maxTokens: 3000,
     temperature: 0.1,
     default: true,
@@ -434,6 +471,8 @@ export function resolveRequestConfig(payload, { registry, kind = 'text' }) {
   }
   if (model && !MODEL_PATTERN.test(model)) throw new ConfigError('invalid-model');
 
+  // 同一份供应商配置可能承载新旧模型：参数按实际模型家族决定，而不是按供应商名字猜。
+  const modelParams = resolveModelParameters(provider.protocol, model);
   return {
     mode,
     kind,
@@ -444,8 +483,11 @@ export function resolveRequestConfig(payload, { registry, kind = 'text' }) {
     baseUrl: provider.baseUrl,
     apiKey,
     model,
-    jsonMode: provider.jsonMode,
+    jsonMode: modelParams.jsonMode ?? provider.jsonMode,
+    tokenParam: provider.tokenParam || modelParams.tokenParam,
     maxTokens: provider.maxTokens,
-    temperature: provider.temperature,
+    temperature: modelParams.omitTemperature ? null : provider.temperature,
+    // 最小连接测试的输出预算：推理模型需要额外留出推理 token。
+    testMaxTokens: modelParams.testMaxTokens,
   };
 }

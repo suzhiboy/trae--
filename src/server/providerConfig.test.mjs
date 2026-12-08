@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   ConfigError,
+  MODEL_RECOMMENDATIONS_CHECKED_AT,
   buildHealth,
   normalizeBaseUrl,
+  resolveModelParameters,
   resolveProviderRegistry,
   resolveRequestConfig,
 } from '../../server/ai/providers.mjs';
@@ -248,6 +250,136 @@ describe('供应商注册表：配置边界', () => {
   it('ConfigError 携带状态码，便于路由直接返回', () => {
     const error = new ConfigError('example', 403);
     expect(error).toMatchObject({ name: 'ConfigError', code: 'example', status: 403 });
+  });
+});
+
+describe('内置推荐模型与新旧参数差异', () => {
+  it('内置推荐使用 2026-12-05 核对过的模型 ID', () => {
+    const health = buildHealth(registryWith({}));
+    const byId = Object.fromEntries(health.providers.map((provider) => [provider.id, provider]));
+
+    expect(MODEL_RECOMMENDATIONS_CHECKED_AT).toBe('2026-12-05');
+    expect(byId.openai.suggestedTextModels).toEqual(['gpt-6.2-sol']);
+    expect(byId.openai.suggestedVisionModels).toEqual(['gpt-6.2-sol']);
+    expect(byId.deepseek.suggestedTextModels).toEqual(['deepseek-flash', 'deepseek-v4-pro']);
+    expect(byId.anthropic.suggestedTextModels).toEqual(['claude-sonnet-5-5', 'claude-haiku-5-5']);
+    expect(byId.anthropic.suggestedVisionModels).toEqual(['claude-sonnet-5-5', 'claude-haiku-5-5']);
+    expect(byId.volcengine.suggestedTextModels).toEqual([]);
+  });
+
+  it('GPT-6.2 Sol 使用 max_completion_tokens、省略 temperature，并给最小测试留出预算', () => {
+    const registry = registryWith({});
+    const config = resolveRequestConfig({
+      credentialMode: 'custom',
+      providerId: 'openai',
+      model: 'gpt-6.2-sol',
+      apiKey: 'sk-test',
+    }, { registry, kind: 'text' });
+
+    expect(config).toMatchObject({
+      protocol: 'openai',
+      model: 'gpt-6.2-sol',
+      tokenParam: 'max_completion_tokens',
+      temperature: null,
+      jsonMode: 'none',
+      testMaxTokens: 512,
+    });
+
+    const vision = resolveRequestConfig({
+      credentialMode: 'custom',
+      providerId: 'openai',
+      model: 'gpt-6.2-sol',
+      visionModel: 'gpt-6.2-sol',
+      apiKey: 'sk-test',
+    }, { registry, kind: 'vision' });
+    expect(vision).toMatchObject({
+      tokenParam: 'max_completion_tokens',
+      temperature: null,
+      testMaxTokens: 512,
+    });
+  });
+
+  it('旧 gpt-4o 配置仍读回 max_tokens 和原 temperature', () => {
+    const registry = registryWith({
+      AI_BASE_URL: 'https://api.openai.com/v1',
+      AI_MODEL: 'gpt-4o',
+      AI_API_KEY: 'site-key',
+      AI_PROVIDER_NAME: 'OpenAI',
+    });
+    const config = resolveRequestConfig({ credentialMode: 'site' }, { registry, kind: 'text' });
+
+    expect(config).toMatchObject({
+      protocol: 'openai',
+      model: 'gpt-4o',
+      tokenParam: 'max_tokens',
+      temperature: 0.1,
+      jsonMode: 'json_object',
+      testMaxTokens: 64,
+    });
+  });
+
+  it('DeepSeek 与 Anthropic 新模型沿用各自协议的 max_tokens', () => {
+    const registry = registryWith({});
+    const deepseek = resolveRequestConfig({
+      credentialMode: 'custom',
+      providerId: 'deepseek',
+      model: 'deepseek-v4-pro',
+      apiKey: 'sk-ds',
+    }, { registry, kind: 'text' });
+    expect(deepseek).toMatchObject({
+      protocol: 'openai',
+      tokenParam: 'max_tokens',
+      temperature: 0.1,
+      jsonMode: 'none',
+    });
+
+    const anthropic = resolveRequestConfig({
+      credentialMode: 'custom',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-5-5',
+      apiKey: 'sk-ant',
+    }, { registry, kind: 'text' });
+    expect(anthropic).toMatchObject({
+      protocol: 'anthropic',
+      tokenParam: 'max_tokens',
+      temperature: 0.1,
+      jsonMode: 'none',
+    });
+  });
+
+  it('中转站别名不改协议；推理别名可由管理员显式声明 token 字段', () => {
+    const registry = registryWith({
+      AI_PROVIDERS: JSON.stringify([{
+        id: 'campus-relay',
+        label: '校园中转站',
+        protocol: 'openai',
+        baseUrl: 'https://relay.example.edu.cn/ai/v1',
+        textModels: ['claude-sonnet-5-5-relay'],
+        tokenParam: 'max_completion_tokens',
+        temperature: null,
+      }]),
+    });
+    const config = resolveRequestConfig({
+      credentialMode: 'custom',
+      providerId: 'campus-relay',
+      model: 'claude-sonnet-5-5-relay',
+      apiKey: 'user-key',
+    }, { registry, kind: 'text' });
+
+    expect(config).toMatchObject({
+      protocol: 'openai',
+      model: 'claude-sonnet-5-5-relay',
+      tokenParam: 'max_completion_tokens',
+      temperature: null,
+    });
+  });
+
+  it('模型家族判断只影响已知推理模型，不误伤普通模型', () => {
+    expect(resolveModelParameters('openai', 'gpt-6.2-sol').tokenParam).toBe('max_completion_tokens');
+    expect(resolveModelParameters('openai', 'gpt-5.4-mini').tokenParam).toBe('max_completion_tokens');
+    expect(resolveModelParameters('openai', 'gpt-4o').tokenParam).toBe('max_tokens');
+    expect(resolveModelParameters('anthropic', 'claude-sonnet-5-5').tokenParam).toBe('max_tokens');
+    expect(resolveModelParameters('openai', 'deepseek-v4-pro').tokenParam).toBe('max_tokens');
   });
 });
 

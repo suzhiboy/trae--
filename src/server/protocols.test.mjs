@@ -205,6 +205,111 @@ describe('协议请求体与请求头', () => {
   });
 });
 
+describe('新推荐模型的请求体契约', () => {
+  function rejectingReasoningUpstream() {
+    const spy = vi.fn().mockImplementation((_url, init) => {
+      const body = JSON.parse(String(init.body));
+      if (body.temperature !== undefined) {
+        return Promise.resolve(jsonResponse(400, { error: 'unsupported_parameter', message: 'temperature is not supported' }));
+      }
+      if (body.max_tokens !== undefined) {
+        return Promise.resolve(jsonResponse(400, { error: 'unsupported_parameter', message: 'use max_completion_tokens' }));
+      }
+      if (body.max_completion_tokens !== 512) {
+        return Promise.resolve(jsonResponse(400, { error: 'invalid_request', message: 'missing max_completion_tokens' }));
+      }
+      return Promise.resolve(jsonResponse(200, {
+        choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }],
+      }));
+    });
+    vi.stubGlobal('fetch', spy);
+    return spy;
+  }
+
+  it('模拟上游拒绝 temperature / max_tokens 时，GPT-6.2 Sol 只用 max_completion_tokens 成功', async () => {
+    const spy = rejectingReasoningUpstream();
+
+    // 旧参数会被模拟上游明确拒绝，证明这个测试确实覆盖了不兼容参数。
+    await expect(callChatModel({
+      provider: openAiProvider,
+      apiKey: 'sk-test',
+      model: 'gpt-6.2-sol',
+      messages: [{ role: 'user', content: '只回复 OK' }],
+      timeout: 5000,
+      maxTokens: 512,
+      temperature: 0.1,
+      tokenParam: 'max_tokens',
+    })).rejects.toMatchObject({ code: 'bad-request' });
+
+    const result = await callChatModel({
+      provider: openAiProvider,
+      apiKey: 'sk-test',
+      model: 'gpt-6.2-sol',
+      messages: [{ role: 'user', content: '只回复 OK' }],
+      timeout: 5000,
+      maxTokens: 512,
+      temperature: null,
+      tokenParam: 'max_completion_tokens',
+    });
+
+    expect(result.text).toBe('OK');
+    const lastBody = JSON.parse(String(spy.mock.calls.at(-1)[1].body));
+    expect(lastBody).toMatchObject({
+      model: 'gpt-6.2-sol',
+      max_completion_tokens: 512,
+    });
+    expect(lastBody.max_tokens).toBeUndefined();
+    expect(lastBody.temperature).toBeUndefined();
+    expect(lastBody.response_format).toBeUndefined();
+  });
+
+  it('旧 gpt-4o 仍发送 max_tokens 与 temperature', async () => {
+    const spy = stubFetch(jsonResponse(200, {
+      choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }],
+    }));
+
+    await callChatModel({
+      provider: openAiProvider,
+      apiKey: 'sk-test',
+      model: 'gpt-4o',
+      messages: [{ role: 'user', content: '只回复 OK' }],
+      timeout: 5000,
+      maxTokens: 64,
+      temperature: 0.1,
+      tokenParam: 'max_tokens',
+    });
+
+    const body = JSON.parse(String(spy.mock.calls[0][1].body));
+    expect(body.max_tokens).toBe(64);
+    expect(body.max_completion_tokens).toBeUndefined();
+    expect(body.temperature).toBe(0.1);
+  });
+
+  it('Claude Sonnet 5.5 走 Anthropic Messages 的 max_tokens，不发送 OpenAI 字段', async () => {
+    const spy = stubFetch(jsonResponse(200, {
+      content: [{ type: 'text', text: 'OK' }],
+      stop_reason: 'end_turn',
+    }));
+
+    await callChatModel({
+      provider: anthropicProvider,
+      apiKey: 'sk-ant',
+      model: 'claude-sonnet-5-5',
+      messages: [{ role: 'user', content: '只回复 OK' }],
+      timeout: 5000,
+      maxTokens: 512,
+      temperature: 0.1,
+      tokenParam: 'max_tokens',
+    });
+
+    const body = JSON.parse(String(spy.mock.calls[0][1].body));
+    expect(body.max_tokens).toBe(512);
+    expect(body.max_completion_tokens).toBeUndefined();
+    expect(body.temperature).toBe(0.1);
+    expect(body.response_format).toBeUndefined();
+  });
+});
+
 describe('上游错误映射', () => {
   it('401/403 映射为 auth-failed，429 保留 retry-after', async () => {
     stubFetch(jsonResponse(401, { error: 'invalid' }));

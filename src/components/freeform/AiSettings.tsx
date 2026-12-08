@@ -130,6 +130,13 @@ export default function AiSettings({
     ...(selected?.suggestedVisionModels ?? []),
     ...modelList,
   ]);
+  // 占位示例只从当前供应商配置读取，不在组件里另写一份旧模型名。
+  const textPlaceholder = textOptions.length > 0
+    ? `例如 ${textOptions.slice(0, 2).join('、')} 或中转站别名`
+    : '例如 ep-... 或中转站别名';
+  const visionPlaceholder = visionOptions.length > 0
+    ? `例如 ${visionOptions.slice(0, 2).join('、')}；不支持图片的模型可留空`
+    : '支持图片的模型 ID；纯文本模型可留空';
   const canTest = Boolean(selected) && !testing && (settings.mode === 'custom'
     ? settings.enabled && keyFilled
     : selected?.siteKey === true);
@@ -366,7 +373,7 @@ export default function AiSettings({
                 list="ai-model-options"
                 value={settings.textModel}
                 onChange={(event) => editAiModel(event.target.value)}
-                placeholder="例如 gpt-4o-mini、deepseek-chat、ep-... 或中转站别名"
+                placeholder={textPlaceholder}
                 autoComplete="off"
                 autoCapitalize="off"
                 spellCheck={false}
@@ -387,7 +394,7 @@ export default function AiSettings({
                 list="ai-vision-model-options"
                 value={settings.visionModel}
                 onChange={(event) => editAiVisionModel(event.target.value)}
-                placeholder="支持图片的模型 ID；纯文本模型可留空"
+                placeholder={visionPlaceholder}
                 autoComplete="off"
                 autoCapitalize="off"
                 spellCheck={false}

@@ -180,12 +180,24 @@ function anthropicHeaders(apiKey) {
   };
 }
 
-async function callOpenAiChat({ provider, apiKey, model, messages, timeout, jsonMode, maxTokens, temperature, hasImage }) {
+async function callOpenAiChat({
+  provider,
+  apiKey,
+  model,
+  messages,
+  timeout,
+  jsonMode,
+  maxTokens,
+  temperature,
+  tokenParam,
+  hasImage,
+}) {
   const body = {
     model,
     messages,
-    max_tokens: maxTokens,
   };
+  // GPT-5/6 与 o 系列推理模型只接受 max_completion_tokens；旧模型继续使用 max_tokens。
+  body[tokenParam === 'max_completion_tokens' ? 'max_completion_tokens' : 'max_tokens'] = maxTokens;
   if (temperature !== null && temperature !== undefined) body.temperature = temperature;
   if (jsonMode === 'json_object') body.response_format = { type: 'json_object' };
 
@@ -235,6 +247,7 @@ export async function callChatModel({
   jsonMode = 'none',
   maxTokens = 3000,
   temperature = 0.1,
+  tokenParam = 'max_tokens',
   hasImage = false,
 }) {
   if (!provider || !apiKey || !model) throw new ModelError('invalid-request', 400);
@@ -247,6 +260,7 @@ export async function callChatModel({
     jsonMode,
     maxTokens: Math.max(1, Number(maxTokens) || 3000),
     temperature,
+    tokenParam,
     hasImage,
   };
   return provider.protocol === 'anthropic'
