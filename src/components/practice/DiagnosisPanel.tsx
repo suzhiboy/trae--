@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, FileSearch, Fingerprint, ShieldQuestion } from 'lucide-react';
 import { knowledgeNodes } from '../../data/knowledge';
 import { getQuestionRule } from '../../data/practiceRules';
-import { pendingProbeStage, resolveProbeReplies } from '../../engine/probe';
+import { getProbeModel, resolveProbeReplies } from '../../engine/probe';
 import { activeProbeReplies, type PracticeDraft, type PracticeAction } from '../../hooks/usePracticeSession';
 import type { ErrorPattern, Question } from '../../types';
 import type { Dispatch } from 'react';
@@ -81,7 +81,11 @@ export default function DiagnosisPanel({
         : '这一步是对的，但还差最后一步'
       : '';
   const activeReplies = activeProbeReplies(draft);
-  const probeStage = pendingProbeStage(question.id, activeReplies, draft.probeEnded);
+  // 以当前诊断的 probeStageId 为准：已判对、已定位或已结束时不会残留追问框。
+  const probeStage = diagnosis.probeStageId
+    ? getProbeModel(question.id)?.stages.find((stage) => stage.id === diagnosis.probeStageId) ?? null
+    : null;
+  const probePending = probeStage !== null;
   const probeReplies = resolveProbeReplies(question.id, activeReplies);
 
   return (
@@ -94,7 +98,9 @@ export default function DiagnosisPanel({
 
       <div className="practice-answer-comparison">
         <div><span>你的答案</span><strong>{draft.finalAnswer}</strong></div>
-        <div><span>参考答案</span><strong>{question.correctAnswer}</strong></div>
+        {!probePending && (
+          <div><span>参考答案</span><strong>{question.correctAnswer}</strong></div>
+        )}
       </div>
 
       {diagnosis.isCorrect && diagnosis.status !== 'correct' && (
@@ -129,7 +135,7 @@ export default function DiagnosisPanel({
         <small>{isAi ? 'AI 诊断' : '规则诊断'} · 置信度{confidenceCopy[diagnosis.confidence]}</small>
       </DiagnosisLine>
 
-      {diagnosis.correctedStep && diagnosis.firstWrongStepIndex === null && diagnosis.status !== 'process-error' && (
+      {!probePending && diagnosis.correctedStep && diagnosis.firstWrongStepIndex === null && diagnosis.status !== 'process-error' && (
         <DiagnosisLine title={diagnosis.focusStepIndex !== null ? '下一步' : '建议改正'} className="is-correction">
           <p>{diagnosis.correctedStep}</p>
         </DiagnosisLine>
@@ -172,11 +178,13 @@ export default function DiagnosisPanel({
         </DiagnosisLine>
       )}
 
-      <DiagnosisLine title="建议步骤">
-        <ol>
-          {diagnosis.steps.map((step, index) => <li key={`${index}-${step}`}>{step}</li>)}
-        </ol>
-      </DiagnosisLine>
+      {!probePending && (
+        <DiagnosisLine title="建议步骤">
+          <ol>
+            {diagnosis.steps.map((step, index) => <li key={`${index}-${step}`}>{step}</li>)}
+          </ol>
+        </DiagnosisLine>
+      )}
 
       {canVerify && !verifying && (
         <button

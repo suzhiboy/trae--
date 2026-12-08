@@ -7,7 +7,7 @@ import type {
   ProbeVerdict,
 } from '../types';
 import { formatNumber, isClose } from './calcVerifiers';
-import { cleanStepLine, evaluateExpression } from './stepAnalysis';
+import { cleanStepLine, evaluateExpression, parseSumTerms } from './stepAnalysis';
 
 /**
  * 追问补答的本地核验。
@@ -44,12 +44,85 @@ function signed(value: number): string {
   return value > 0 ? `+${formatNumber(value)}` : formatNumber(value);
 }
 
+function unclear(detail: string): ProbeVerdictResult {
+  return { verdict: 'unclear', detail, matchedPatternId: null };
+}
+
+/** 把等式按等号拆成非空段；空段会让整条链无法复算。 */
 function segmentsOf(line: string): string[] {
   return line.split('=').filter((segment) => segment.length > 0);
 }
 
-function unclear(detail: string): ProbeVerdictResult {
-  return { verdict: 'unclear', detail, matchedPatternId: null };
+function splitTopLevelProduct(expression: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+
+  for (let index = 0; index < expression.length; index += 1) {
+    const char = expression[index];
+    if (char === '(') {
+      depth += 1;
+      continue;
+    }
+    if (char === ')') {
+      depth -= 1;
+      continue;
+    }
+    if (depth !== 0 || char !== '*' || index === 0) continue;
+    const previous = expression[index - 1];
+    if (previous === '*' || previous === '/' || previous === '^' || previous === '(') continue;
+    parts.push(expression.slice(start, index));
+    start = index + 1;
+  }
+  parts.push(expression.slice(start));
+  return parts.filter(Boolean);
+}
+
+function productOperands(expression: string): number[] | null {
+  const factors = splitTopLevelProduct(cleanStepLine(expression));
+  if (factors.length < 2) return null;
+  const values = factors.map((factor) => evaluateExpression(factor));
+  if (values.some((value) => value === null)) return null;
+  return values as number[];
+}
+
+function sumOperands(expression: string): number[] | null {
+  const values = parseSumTerms(cleanStepLine(expression));
+  return values && values.length >= 2 ? values : null;
+}
+
+/** 只比较“这一轮问的数值组合”，允许 3+2+1 这类等价顺序，不把另一组数当成同一项。 */
+function sameValueSet(left: number[], right: number[]): boolean {
+  if (left.length !== right.length) return false;
+  const used = new Array(right.length).fill(false);
+  return left.every((value) => {
+    const index = right.findIndex((candidate, position) => !used[position] && isClose(value, candidate));
+    if (index === -1) return false;
+    used[index] = true;
+    return true;
+  });
+}
+
+/** 等式左边的算式是否确实在回答这一轮的问题。 */
+function expressionCorresponds(stage: ProbeStage, expression: string): boolean {
+  const expected = stage.kind === 'sum'
+    ? sumOperands(stage.expression)
+    : productOperands(stage.expression);
+  const actual = stage.kind === 'sum'
+    ? sumOperands(expression)
+    : productOperands(expression);
+  if (!expected || !actual) return false;
+  return sameValueSet(actual, expected);
+}
+
+function correctResult(stage: ProbeStage, text: string): ProbeVerdictResult {
+  return {
+    verdict: 'correct',
+    detail: stage.kind === 'product'
+      ? `本次这一项算对：你写的「${text}」得到 ${signed(stage.expected)}。`
+      : `本次求和算对：你写的「${text}」得到 ${formatNumber(stage.expected)}。`,
+    matchedPatternId: null,
+  };
 }
 
 /** 只核验这一轮问的那一步；其它内容一律保留原话并说明还缺什么。 */
@@ -67,54 +140,92 @@ export function verifyProbeReply(stage: ProbeStage, raw: string): ProbeVerdictRe
   }
 
   const line = cleanStepLine(text);
-  const segments = line ? segmentsOf(line) : [];
-  if (segments.length === 0) {
+  if (!line) {
     return unclear(`已保留你的原话「${text}」，但它无法被独立复算。请把这一步写成“左边=右边”的算式，或结束追问。`);
   }
 
+  const segments = segmentsOf(line);
   const values = segments.map((segment) => evaluateExpression(segment));
-  if (values.some((value) => value === null)) {
+  if (segments.length === 0 || values.some((value) => value === null)) {
     return unclear(`已保留你的原话「${text}」，但它无法被独立复算。请把这一步写成“左边=右边”的算式，或结束追问。`);
   }
-
   const numbers = values as number[];
+
+  // 短答：学生只写一个数（或一个可计算的整体），单独按数值核对，不要求等式。
+  if (!line.includes('=')) {
+    const value = numbers[0];
+    if (stage.kind === 'sum') {
+      return unclear(`已保留你的原话「${text}」。这一轮需要同时写出相加的几个数和结果，请写成“左边=右边”的等式。`);
+    }
+    if (isClose(value, stage.expected)) return correctResult(stage, text);
+    if (isClose(value, -stage.expected)) {
+      return {
+        verdict: 'error',
+        detail: `你写的「${text}」把这一项算成了 ${formatNumber(value)}；应为 ${signed(stage.expected)}。`,
+        matchedPatternId: stage.wrongPatternId,
+      };
+    }
+    return unclear(`已保留你的原话「${text}」。这一轮只问 ${stage.expression} 这一项；请写出这一项的算式或结果。`);
+  }
+
+  if (segments.length < 2) {
+    return unclear(`已保留你的原话「${text}」。等号两边都需要能独立复算，请写成完整的“左边=右边”。`);
+  }
+
+  // 完整算式：先确认等号左边确实是所问的这一项，再逐段复算等式链。
+  const expression = segments[0];
   const claimed = numbers[numbers.length - 1];
+  const chainConsistent = numbers.every((value) => isClose(value, numbers[0]));
 
-  if (stage.kind === 'sum' && numbers.length < 2) {
-    return unclear(`已保留你的原话「${text}」。这一轮需要同时写出相加的几个数和结果，请写成“左边=右边”的等式。`);
+  if (!expressionCorresponds(stage, expression)) {
+    return unclear(
+      stage.kind === 'product'
+        ? `已保留你的原话「${text}」。这一轮只核对 ${stage.expression} 这一项；你写的算式不是同一项，不能据此判断这一轮。`
+        : `已保留你的原话「${text}」。这一轮核对的是 ${stage.expression} 这组数；你写的相加的数与它们不同，不能据此判断原题的加法。`,
+    );
   }
 
-  if (isClose(claimed, stage.expected)) {
-    return {
-      verdict: 'correct',
-      detail: stage.kind === 'product'
-        ? `本次这一项算对：${stage.expression}=${signed(stage.expected)}。`
-        : `本次求和算对：${stage.expression}=${formatNumber(stage.expected)}。`,
-      matchedPatternId: null,
-    };
+  if (!chainConsistent) {
+    if (segments.length === 2) {
+      // 单条等式不成立：学生的结论是等号右边那个数。
+      if (stage.kind === 'sum') {
+        return {
+          verdict: 'error',
+          detail: `你写的「${text}」不成立：这组数的和应为 ${formatNumber(stage.expected)}，你写的是 ${formatNumber(claimed)}。`,
+          matchedPatternId: stage.wrongPatternId,
+        };
+      }
+      if (isClose(claimed, -stage.expected)) {
+        return {
+          verdict: 'error',
+          detail: `你写的「${text}」不成立：${stage.expression} 应为 ${signed(stage.expected)}，你把结果写成了 ${formatNumber(claimed)}。`,
+          matchedPatternId: stage.wrongPatternId,
+        };
+      }
+      return unclear(`已保留你的原话「${text}」。这一项的正确结果不是 ${formatNumber(claimed)}；请重新核对乘号两边和符号，再写一条等式。`);
+    }
+    return unclear(`已保留你的原话「${text}」。这条等式链中间的数值并不相等，无法据此判断这一轮的运算；请只保留一条能逐段成立的等式。`);
   }
 
-  if (stage.kind === 'product' && isClose(claimed, -stage.expected)) {
+  if (isClose(claimed, stage.expected)) return correctResult(stage, text);
+
+  if (stage.kind === 'sum') {
     return {
       verdict: 'error',
-      detail: `${stage.expression} 应为 ${signed(stage.expected)}，你写的是 ${formatNumber(claimed)}。`,
+      detail: `你写的「${text}」不成立：这组数的和应为 ${formatNumber(stage.expected)}，你写的是 ${formatNumber(claimed)}。`,
       matchedPatternId: stage.wrongPatternId,
     };
   }
 
-  if (stage.kind === 'sum' && isClose(numbers[0], stage.expected)) {
+  if (isClose(claimed, -stage.expected)) {
     return {
       verdict: 'error',
-      detail: `相加的数是 ${stage.expression}，其和应为 ${formatNumber(stage.expected)}，你写的是 ${formatNumber(claimed)}。`,
+      detail: `你写的「${text}」把这一项算成了 ${formatNumber(claimed)}；应为 ${signed(stage.expected)}。`,
       matchedPatternId: stage.wrongPatternId,
     };
   }
 
-  return unclear(
-    stage.kind === 'product'
-      ? `已保留你的原话「${text}」。这一轮只问 ${stage.expression} 这一项，请只写这一项的算式或结果。`
-      : `已保留你的原话「${text}」。相加的数与结果都需要写全，请写成“${stage.expression}=结果”的等式。`,
-  );
+  return unclear(`已保留你的原话「${text}」。这一项的正确结果不是 ${formatNumber(claimed)}；请重新核对乘号两边和符号，再写一条等式。`);
 }
 
 /** 逐条重新核验；不信任外部传入的判定，结构不合格的补答不参与结论。 */

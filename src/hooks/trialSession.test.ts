@@ -235,11 +235,11 @@ describe('试用组不触发诊断请求，普通练习保留 AI 兜底', () => 
     }));
     vi.stubGlobal('fetch', spy);
 
-    const state = submit(startSession('function', ['function-negative-input'], 'normal-ai'), '999');
+    const state = submit(startSession('set', ['set-union-basic'], 'normal-ai'), '999');
     expect(state.drafts[0].diagnosis).toMatchObject({ status: 'unknown', source: 'rules' });
 
     const question = aiFallbackQuestion(state);
-    expect(question?.id).toBe('function-negative-input');
+    expect(question?.id).toBe('set-union-basic');
     await fetchAiDiagnosis(
       question!,
       state.drafts[0].finalAnswer,
@@ -251,5 +251,23 @@ describe('试用组不触发诊断请求，普通练习保留 AI 兜底', () => 
       String(input) === '/api/diagnose' && (init as RequestInit | undefined)?.method === 'POST');
     expect(posts).toHaveLength(1);
     expect(JSON.stringify(posts[0][1])).not.toContain('apiKey');
+  });
+
+  it('普通练习已有本地待答追问时，不再请求 /api/diagnose', async () => {
+    const spy = vi.fn().mockResolvedValue(jsonResponse({ result: {} }));
+    vi.stubGlobal('fetch', spy);
+
+    const state = submit(startSession('function', ['function-negative-input'], 'normal-local-probe'), '2');
+    expect(state.drafts[0].diagnosis?.probeStageId).toBe('linear-term');
+
+    const question = aiFallbackQuestion(state);
+    expect(question).toBeNull();
+    if (question) {
+      await fetchAiDiagnosis(question, '2', [], { mode: 'site' });
+    }
+
+    const posts = spy.mock.calls.filter(([input, init]) =>
+      String(input) === '/api/diagnose' && (init as RequestInit | undefined)?.method === 'POST');
+    expect(posts).toHaveLength(0);
   });
 });

@@ -221,3 +221,64 @@ describe('追问补答：边界', () => {
     expect(verifyProbeReply(model.stages[1], '1+2+3=6').verdict).toBe('correct');
   });
 });
+
+describe('求和追问：逐段复算等式链并核对所问步骤', () => {
+  const sumStage = getProbeModel(questionId)!.stages.find((stage) => stage.id === 'final-sum')!;
+
+  it('1+2+4=6 的左边不是这一轮要加的同一组数，不能判对', () => {
+    const result = verifyProbeReply(sumStage, '1+2+4=6');
+
+    expect(result.verdict).toBe('unclear');
+    expect(result.matchedPatternId).toBeNull();
+    expect(result.detail).toContain('1+2+4=6');
+    expect(result.detail).toContain('你写的相加的数与它们不同');
+  });
+
+  it('1+2+3=7=6 的等式链中间不成立，不能因为末尾是 6 就判对', () => {
+    const result = verifyProbeReply(sumStage, '1+2+3=7=6');
+
+    expect(result.verdict).toBe('unclear');
+    expect(result.matchedPatternId).toBeNull();
+    expect(result.detail).toContain('1+2+3=7=6');
+    expect(result.detail).toContain('中间的数值并不相等');
+  });
+
+  it('3×2=2 不是所问的加法步骤，不能据此确认原题的加法错因', () => {
+    const result = verifyProbeReply(sumStage, '3×2=2');
+
+    expect(result.verdict).toBe('unclear');
+    expect(result.matchedPatternId).toBeNull();
+    expect(result.detail).toContain('3×2=2');
+  });
+
+  it('1+2+3=2 仍在所问步骤上定位加法错误', () => {
+    const result = verifyProbeReply(sumStage, '1+2+3=2');
+
+    expect(result).toMatchObject({
+      verdict: 'error',
+      matchedPatternId: 'final-addition-error',
+    });
+    expect(result.detail).toContain('1+2+3=2');
+  });
+
+  it('3+2+1=6 是等价写法，仍可通过并引用学生原话', () => {
+    const result = verifyProbeReply(sumStage, '3+2+1=6');
+
+    expect(result.verdict).toBe('correct');
+    expect(result.detail).toContain('3+2+1=6');
+    expect(result.detail).not.toContain('1+2+3=6');
+  });
+
+  it('首页演示与正式练习走同一入口，对同样的错误链给出同样的 unclear 结论', () => {
+    const diagnosis = answerOnly([
+      reply('linear-term', '-2×(-1)=+2', 1),
+      reply('final-sum', '1+2+4=6', 2),
+    ]);
+
+    expect(diagnosis.status).toBe('unknown');
+    expect(diagnosis.matchedPatternId).toBeNull();
+    expect(diagnosis.probeReplies?.[1]).toMatchObject({ verdict: 'unclear' });
+    expect(diagnosis.probeReplies?.[1].detail).toContain('1+2+4=6');
+    expect(diagnosis.probeStageId).toBe('final-sum');
+  });
+});

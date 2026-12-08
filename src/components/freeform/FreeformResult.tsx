@@ -297,7 +297,7 @@ function AiResult({
             <div className="freeform-callout">
               <strong>先回答这个问题</strong>
               <p>{result.probe}</p>
-              <small>这是模型提出的待答问题，字段已由程序校验；把补答写进步骤后重新诊断即可，不需要额外的模型往返。</small>
+              <small>这是模型提出的待答问题，字段已由程序校验。把补答写进步骤后重新诊断：题库内题目走本地规则，题库外题目会再次调用当前所选模型。</small>
             </div>
           )}
 

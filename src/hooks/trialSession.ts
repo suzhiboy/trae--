@@ -1,6 +1,6 @@
 import { questions } from '../data/knowledge';
 import { trialGroup, type TrialStudentId } from '../data/trial';
-import type { AttemptDiagnosis, Question } from '../types';
+import type { AttemptDiagnosis, ProbeReplyInput, Question } from '../types';
 
 /**
  * 试用会话的唯一模式判断：
@@ -14,6 +14,10 @@ export interface TrialSessionDraftLike {
   finalAnswer: string;
   steps: string[];
   diagnosis: AttemptDiagnosis | null;
+  /** 当前作答版本；旧记录可能没有。 */
+  attemptVersion?: number;
+  /** 本题全部补答原文；旧记录可能没有。 */
+  probeReplies?: ProbeReplyInput[];
 }
 
 export interface TrialSessionLike {
@@ -78,5 +82,10 @@ export function aiFallbackQuestion(state: TrialSessionLike): Question | null {
   const draft = state.drafts[state.currentIndex];
   if (!draft?.diagnosis) return null;
   if (draft.diagnosis.status !== 'unknown' || draft.diagnosis.source !== 'rules') return null;
+  // 本地已经给出可回答的追问时，先等学生补答；不把同一份作答再发给上游。
+  if (draft.diagnosis.probeStageId) return null;
+  // 学生已经补答过（包括主动结束追问）时也只依据本地证据，迟到的 AI 结论会被 reducer 拒绝。
+  const attemptVersion = draft.attemptVersion ?? 0;
+  if ((draft.probeReplies ?? []).some((reply) => reply.attemptVersion === attemptVersion)) return null;
   return questions.find((question) => question.id === draft.questionId) ?? null;
 }

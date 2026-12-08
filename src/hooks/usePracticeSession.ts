@@ -4,7 +4,7 @@ import { getPracticeGroup, type PracticeGroup } from '../data/practiceGroups';
 import { getQuestionRule } from '../data/practiceRules';
 import { TRIAL_QUESTION_IDS } from '../data/trial';
 import { diagnoseAttempt } from '../engine/attempt';
-import { pendingProbeStage, resolveProbeReplies } from '../engine/probe';
+import { getProbeModel, resolveProbeReplies } from '../engine/probe';
 import { summarizeSession } from '../engine/session';
 import { cleanStepLine } from '../engine/stepAnalysis';
 import { activeAiRequest, useAiSettings } from '../services/aiCredential';
@@ -361,7 +361,12 @@ export function practiceReducer(
     case 'ANSWER_PROBE': {
       const draft = currentDraft(state);
       if (!draft || !draft.diagnosis || state.phase !== 'diagnosed') return state;
-      const stage = pendingProbeStage(draft.questionId, activeProbeReplies(draft), draft.probeEnded);
+      // 与诊断卡和 AI 兜底读取同一个 probeStageId，避免 UI 与 reducer 各算一遍。
+      const stage = draft.diagnosis.probeStageId
+        ? getProbeModel(draft.questionId)?.stages.find(
+          (item) => item.id === draft.diagnosis?.probeStageId,
+        ) ?? null
+        : null;
       if (!stage) return state;
       const text = action.text.trim();
       if (!text) return state;
@@ -506,8 +511,9 @@ export function practiceReducer(
       const draft = currentDraft(state);
       if (!draft || state.phase !== 'diagnosed') return state;
       if (draft.questionId !== action.questionId || draft.finalAnswer !== action.finalAnswer) return state;
-      // 只补充规则无法判断的结论；规则已命中、已被修改或已有补答证据时丢弃迟到的 AI 结果。
+      // 只补充规则无法判断的结论；规则已命中、已被修改、已有待答追问或补答证据时丢弃迟到的 AI 结果。
       if (!draft.diagnosis || draft.diagnosis.status !== 'unknown' || draft.diagnosis.source !== 'rules') return state;
+      if (draft.diagnosis.probeStageId) return state;
       if (activeProbeReplies(draft).length > 0) return state;
       return {
         ...replaceCurrentDraft(
