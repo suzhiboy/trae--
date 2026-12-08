@@ -42,6 +42,8 @@ export interface FreeformFailure {
   code: FreeformFailureCode;
   message: string;
   retryAfter?: number;
+  /** 本地校验或解码失败：请求没有发往模型，不能据此更新模型能力记录。 */
+  local?: boolean;
 }
 
 export type FreeformDiagnosisResponse = { ok: true; result: FreeformAiResult } | FreeformFailure;
@@ -90,12 +92,23 @@ const failureMessages: Record<FreeformFailureCode, string> = {
 
 const validNodeIds = new Set(knowledgeNodes.map((node) => node.id));
 
-function failure(code: FreeformFailureCode, message?: string, retryAfter?: number): FreeformFailure {
+function failure(
+  code: FreeformFailureCode,
+  message?: string,
+  retryAfter?: number,
+  local = false,
+): FreeformFailure {
   const base = message || failureMessages[code];
   const withRetry = code === 'rate-limited' && retryAfter
     ? `${base}（约 ${retryAfter} 秒后可重试）`
     : base;
-  return { ok: false, code, message: withRetry, ...(retryAfter ? { retryAfter } : {}) };
+  return {
+    ok: false,
+    code,
+    message: withRetry,
+    ...(retryAfter ? { retryAfter } : {}),
+    ...(local ? { local: true } : {}),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -268,17 +281,17 @@ export async function requestImageRecognition(
   credential: AiCredential | AiRequestCredential,
 ): Promise<OcrResponse> {
   if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-    return failure('invalid-image');
+    return failure('invalid-image', undefined, undefined, true);
   }
-  if (file.size > 12 * 1024 * 1024) return failure('image-too-large');
+  if (file.size > 12 * 1024 * 1024) return failure('image-too-large', undefined, undefined, true);
 
   let image: string;
   try {
     image = await compressImage(file);
   } catch {
-    return failure('invalid-image', '图片读取失败，请换一张 JPG、PNG 或 WebP 图片。');
+    return failure('invalid-image', '图片读取失败，请换一张 JPG、PNG 或 WebP 图片。', undefined, true);
   }
-  if (image.length > 6.4 * 1024 * 1024) return failure('image-too-large');
+  if (image.length > 6.4 * 1024 * 1024) return failure('image-too-large', undefined, undefined, true);
 
   const posted = await postJson('/api/recognize', {
     image,

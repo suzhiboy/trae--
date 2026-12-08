@@ -184,11 +184,12 @@ export default function AiSettings({
         providerId: response.providerId,
         model: response.model,
         latencyMs: response.latencyMs,
-        message: `文本调用已通过 · 图片识别尚未验证`,
+        message: '文本调用已通过',
       });
+      // 这里只报告本次文本结果；图片能力单独读取 visionCheck，不在这里下结论。
       setProbe({
         kind: 'success',
-        message: `已实际连接：${selected?.label ?? '当前供应商'} · ${response.model}，耗时 ${response.latencyMs} ms，返回「${response.reply}」。文本调用已通过 · 图片识别尚未验证。`,
+        message: `已实际连接：${selected?.label ?? '当前供应商'} · ${response.model}，耗时 ${response.latencyMs} ms，返回「${response.reply}」。文本调用已通过。`,
       });
       return;
     }

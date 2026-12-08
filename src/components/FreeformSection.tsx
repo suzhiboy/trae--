@@ -488,6 +488,7 @@ export default function FreeformSection() {
             onStart={handleOcrStart}
             onRecognized={handleOcrResult}
             onError={handleOcrError}
+            onLocalFailure={() => setPhase('idle')}
             onFileSelected={invalidate}
           />
 

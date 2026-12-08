@@ -1,8 +1,35 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, RotateCcw, ScanSearch } from 'lucide-react';
-import { recordAiFailure, recordAiSuccess, recordAiVisionCheck } from '../../services/aiCredential';
+import {
+  getAiSettings,
+  recordAiFailure,
+  recordAiSuccess,
+  recordAiVisionCheck,
+} from '../../services/aiCredential';
 import { requestImageRecognition, type FreeformFailure } from '../../services/freeformDiagnosis';
 import type { AiCredential, AiRequestCredential, OcrResult } from '../../types';
+
+/**
+ * 只有真正发往模型并返回的错误才更新 OCR 能力记录。
+ * 本地文件读取/压缩失败留在上传区，不能抹掉之前已经通过的图片验证。
+ */
+export function applyImageFailure(
+  response: FreeformFailure,
+  credential: AiCredential | AiRequestCredential,
+  visionModel: string,
+  onLocalError: (message: string) => void,
+  onError: (failure: FreeformFailure) => void,
+  onLocalFailure: () => void,
+): void {
+  if (response.local) {
+    onLocalError(response.message);
+    onLocalFailure();
+    return;
+  }
+  recordAiFailure(credential, response.code, response.message);
+  recordAiVisionCheck(credential, { ok: false, model: visionModel, message: response.message });
+  onError(response);
+}
 
 export default function ImageInput({
   disabled,
@@ -11,6 +38,7 @@ export default function ImageInput({
   onStart,
   onRecognized,
   onError,
+  onLocalFailure,
   onFileSelected,
 }: {
   disabled: boolean;
@@ -19,6 +47,8 @@ export default function ImageInput({
   onStart: () => void;
   onRecognized: (result: OcrResult) => void;
   onError: (failure: FreeformFailure) => void;
+  /** 本地读取/解码失败：只退出识别状态，错误留在上传区。 */
+  onLocalFailure: () => void;
   onFileSelected: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -71,16 +101,24 @@ export default function ImageInput({
     onStart();
     const response = await requestImageRecognition(file, credential);
     setBusy(false);
+
+    // 发起请求后设置已改变：结果不属于当前配置，不写入任何能力状态。
+    const requestRevision = 'revision' in credential ? credential.revision : undefined;
+    if (requestRevision !== undefined && requestRevision !== getAiSettings().revision) {
+      setLocalError('设置已更改，本次识别结果已忽略；请用当前设置重新识别。');
+      onLocalFailure();
+      return;
+    }
+
     if (response.ok) {
       recordAiSuccess(credential);
       // 只有当前配置实际识别成功，才把图片识别标记为通过。
       recordAiVisionCheck(credential, { ok: true, model: visionModel, message: '图片识别已通过' });
       onRecognized(response.result);
-    } else {
-      recordAiFailure(credential, response.code, response.message);
-      recordAiVisionCheck(credential, { ok: false, model: visionModel, message: response.message });
-      onError(response);
+      return;
     }
+
+    applyImageFailure(response, credential, visionModel, setLocalError, onError, onLocalFailure);
   };
 
   return (

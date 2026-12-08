@@ -58,6 +58,17 @@ export const initialAiSettingsState: AiSettingsState = {
 let state: AiSettingsState = initialAiSettingsState;
 const listeners = new Set<() => void>();
 
+/**
+ * 配置版本只增不减：即使清空后回到初始状态，也不能让旧请求与重新启用的
+ * 同一供应商、同一模型取得相同版本号。计数器不在 Key 或页面上出现。
+ */
+let revisionCounter = 0;
+
+function nextRevision(): number {
+  revisionCounter += 1;
+  return revisionCounter;
+}
+
 function setState(next: AiSettingsState): void {
   state = next;
   for (const listener of listeners) listener();
@@ -70,7 +81,7 @@ function update(patch: Partial<Omit<AiSettingsState, 'revision'>>): void {
     textCheck: untestedCheck(),
     visionCheck: untestedCheck(),
     ...patch,
-    revision: state.revision + 1,
+    revision: nextRevision(),
   });
 }
 
@@ -255,7 +266,7 @@ export function selectAiMode(mode: AiCredentialMode): void {
     setState({
       ...initialAiSettingsState,
       providerId: state.providerId,
-      revision: state.revision + 1,
+      revision: nextRevision(),
     });
     return;
   }
@@ -268,7 +279,7 @@ export function selectAiMode(mode: AiCredentialMode): void {
     statusMessage: '',
     textCheck: untestedCheck(),
     visionCheck: untestedCheck(),
-    revision: state.revision + 1,
+    revision: nextRevision(),
   });
 }
 
@@ -286,7 +297,7 @@ export function selectAiProvider(provider: AiProviderInfo): void {
     statusMessage: '',
     textCheck: untestedCheck(),
     visionCheck: untestedCheck(),
-    revision: state.revision + 1,
+    revision: nextRevision(),
   });
 }
 
@@ -308,7 +319,7 @@ export function syncAiProviders(providers: AiProviderInfo[], defaultProviderId?:
     statusMessage: '',
     textCheck: untestedCheck(),
     visionCheck: untestedCheck(),
-    revision: state.revision + 1,
+    revision: nextRevision(),
   });
 }
 
@@ -357,7 +368,8 @@ export function enableAiKey(): void {
 }
 
 export function clearAiKey(): void {
-  setState(initialAiSettingsState);
+  // 清空可以回到初始配置，但版本号必须继续递增；否则 A 的迟到回包可能匹配 B。
+  setState({ ...initialAiSettingsState, revision: nextRevision() });
 }
 
 /** 只有真实 AI 请求成功后才调用。 */

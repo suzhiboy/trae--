@@ -103,14 +103,19 @@ describe('自定义 Key 内存状态', () => {
     expect(getAiSettings().status).toBe('connected');
   });
 
-  it('清除后回到站点模式并移除 Key（等价刷新后的初始状态）', () => {
+  it('清除后回到站点模式并移除 Key，但配置版本继续递增', () => {
     selectAiMode('custom');
     editAiKey('sk-test-123');
     enableAiKey();
     markAiConnected();
+    const beforeClear = getAiSettings().revision;
     clearAiKey();
 
-    expect(getAiSettings()).toEqual(initialAiSettingsState);
+    expect(getAiSettings()).toMatchObject({
+      ...initialAiSettingsState,
+      revision: expect.any(Number),
+    });
+    expect(getAiSettings().revision).toBeGreaterThan(beforeClear);
     expect(activeAiCredential()).toEqual({ mode: 'site' });
   });
 
@@ -327,6 +332,53 @@ describe('多供应商设置状态', () => {
 
     recordAiFailure(stale!, 'custom-key-invalid', '旧 Key 无效');
     expect(getAiSettings().status).toBe('idle');
+  });
+
+  it('清除后重新启用同供应商同模型的新 Key，旧 Key 的迟到成功或失败都不能标绿', () => {
+    syncAiProviders(providers, 'site');
+    selectAiMode('custom');
+    selectAiProvider(providers[1]);
+    editAiKey('sk-old-A');
+    enableAiKey();
+    const stale = activeAiRequest()!;
+    expect(stale.mode).toBe('custom');
+
+    // 清空 A 后按相同供应商、相同模型重新启用 B。
+    clearAiKey();
+    selectAiMode('custom');
+    selectAiProvider(providers[1]);
+    editAiKey('sk-new-B');
+    enableAiKey();
+    const fresh = activeAiRequest()!;
+
+    expect(fresh.revision).toBeGreaterThan(stale.revision!);
+    expect(getAiSettings()).toMatchObject({
+      providerId: 'deepseek',
+      textModel: 'deepseek-chat',
+      key: 'sk-new-B',
+      enabled: true,
+      status: 'idle',
+      textCheck: { status: 'untested' },
+      visionCheck: { status: 'untested' },
+    });
+
+    recordAiSuccess(stale);
+    recordAiFailure(stale, 'custom-key-invalid', '旧 Key 无效');
+    recordAiTextCheck(stale, { ok: true, model: 'deepseek-chat', latencyMs: 12 });
+    recordAiVisionCheck(stale, { ok: true, model: 'deepseek-chat' });
+
+    // B 保持“尚未验证”，直到 B 自己的请求返回。
+    expect(getAiSettings()).toMatchObject({
+      status: 'idle',
+      textCheck: { status: 'untested' },
+      visionCheck: { status: 'untested' },
+    });
+
+    recordAiSuccess(fresh);
+    recordAiTextCheck(fresh, { ok: true, model: 'deepseek-chat' });
+    expect(getAiSettings().status).toBe('connected');
+    expect(getAiSettings().textCheck.status).toBe('passed');
+    expect(getAiSettings().visionCheck.status).toBe('untested');
   });
 
   it('同步健康目录不会覆盖用户当前选择', () => {

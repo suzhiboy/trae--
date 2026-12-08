@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   checkAiHealth,
   requestFreeformDiagnosis,
+  requestImageRecognition,
   requestVariantCandidates,
 } from './freeformDiagnosis';
 
@@ -128,6 +129,70 @@ describe('AI 请求凭证：Key 只进请求体', () => {
     expect(url).not.toContain('sk-variant');
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
     expect(body.apiKey).toBe('sk-variant');
+  });
+});
+
+describe('图片识别的本地错误与上游错误分开', () => {
+  it('扩展名或内容无法解码时标记 local，且不发起网络请求', async () => {
+    const spy = mockFetch({ available: true });
+    const wrongType = new File(['not an image'], 'note.txt', { type: 'text/plain' });
+    const wrongResult = await requestImageRecognition(wrongType, { mode: 'site' });
+
+    expect(wrongResult).toMatchObject({
+      ok: false,
+      code: 'invalid-image',
+      local: true,
+    });
+    expect(spy).not.toHaveBeenCalled();
+
+    // 扩展名是 PNG、内容损坏：浏览器解码失败也必须留在本地错误。
+    const brokenPng = new File([new Uint8Array([0x89, 0x50, 0x4e])], 'broken.png', { type: 'image/png' });
+    const brokenResult = await requestImageRecognition(brokenPng, { mode: 'site' });
+
+    expect(brokenResult).toMatchObject({
+      ok: false,
+      code: 'invalid-image',
+      local: true,
+    });
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('真正发往模型后的图片错误不带 local 标记', async () => {
+    mockFetch({ available: true, error: 'vision-model-required' }, 502);
+    const file = new File(['x'], 'photo.png', { type: 'image/png' });
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn(() => 'blob:mock'),
+      revokeObjectURL: vi.fn(),
+    });
+    vi.stubGlobal('Image', class {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      width = 10;
+      height = 10;
+      set src(_value: string) {
+        this.onload?.();
+      }
+    });
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          fillStyle: '',
+          fillRect: vi.fn(),
+          drawImage: vi.fn(),
+        }),
+        toDataURL: () => 'data:image/jpeg;base64,AAAA',
+      }),
+    });
+
+    const result = await requestImageRecognition(file, { mode: 'custom', apiKey: 'sk-test' });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe('vision-model-required');
+      expect(result.local).toBeUndefined();
+    }
   });
 });
 
